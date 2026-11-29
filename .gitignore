@@ -1,0 +1,18 @@
+# Data, runs, weights
+data/
+runs/
+weights/
+*.pt
+*.onnx
+*.zip
+
+# Python
+__pycache__/
+.venv/
+.ipynb_checkpoints/
+
+# OS / IDE
+Thumbs.db
+desktop.ini
+.vscode/
+.env
