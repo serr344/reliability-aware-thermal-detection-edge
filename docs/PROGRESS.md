@@ -1,6 +1,7 @@
 # Progress Log
 
 Running log of what was done, why, and the results. Used as the source for weekly / round reports.
+Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
 ---
@@ -35,6 +36,8 @@ Person box totals match the raw annotations exactly (train + holdout = 8533, val
 - Optimizer set explicitly to SGD (Ultralytics `optimizer=auto` silently ignores `lr0`).
 - Issues fixed: Windows dataloader multiprocessing error (added `if __name__ == "__main__"` guard); Ultralytics nesting output dirs (absolute project path).
 
+- What the proposal fixes vs. what we chose: Sec. 9 specifies *which* detector settings are tuned (input size, batch size, learning rate, checkpoint), that tuning uses only the training hold-out, and that the result is fixed across seeds. The concrete search space below (lr0 0.005/0.01/0.02, imgsz 640/800, batch 16/8), the optimizer (SGD), 100 epochs, and the checkpoint criterion (Ultralytics fitness) are our implementation choices, not values from the proposal.
+
 **Hyperparameter search on hold-out (seed 42, SGD, 100 epochs)**
 
 | Run | imgsz | batch | lr0 | Best epoch | P | R | mAP50 | mAP50-95 | Train time |
@@ -50,7 +53,51 @@ Observations:
 - Mild overfitting after ~70 epochs (val box loss plateaus while train loss keeps falling); `best.pt` handles this.
 - mAP50-95 ≈ 0.50 is expected for tiny boxes: a few pixels of offset strongly reduces IoU at high thresholds.
 
-**Decision:** _pending_ — 800 px improves accuracy but costs ≈1.5× compute per frame on Raspberry Pi 5.
+**Decision (2026-11-30):** imgsz 800, batch 8, SGD, lr0 0.01, 100 epochs, `best.pt` by hold-out fitness — fixed for all seeds. Rationale: clearest hold-out gain; the detector is shared by all reliability methods, so further tuning has low value for the main QARL vs. MetaDetect comparison; the Pi 5 cost of 800 px is measured in E6.
+
+## 2026-11-30 (Mon) — Final detector, repeated seeds
+
+| Seed | Run folder | Best epoch | P | R | mAP50 | mAP50-95 |
+|---|---|---|---|---|---|---|
+| 42 | `yolov8n_hp_SGD_img800_b8_lr0.01_s42` | 73 | 0.915 | 0.867 | 0.924 | 0.520 |
+| 123 | `yolov8n_final_SGD_img800_b8_lr0.01_s123` | 84 | 0.892 | 0.876 | 0.918 | 0.519 |
+| 2026 | `yolov8n_final_SGD_img800_b8_lr0.01_s2026` | 88 | 0.910 | 0.877 | 0.926 | 0.519 |
+| **mean ± sd** | | | 0.906 ± 0.012 | 0.873 ± 0.006 | 0.923 ± 0.004 | 0.519 ± 0.001 |
+
+(Hold-out metrics. Seed 42's score was also used for selection and may be slightly optimistic; seeds 123/2026 are unbiased.)
+- Seed-to-seed difference in mAP50-95 is ≈0.001, which suggests the ≤0.004 learning-rate differences at 640 px are close to noise level.
+
+## 2026-12-03 (Thu) — LR sensitivity check, final detector settings confirmed
+
+### LR sensitivity check at 800 px (seed 42; started 2026-11-30, interrupted at epoch 24, resumed and completed 2026-12-03)
+| imgsz | batch | lr0 | Best epoch | P | R | mAP50 | mAP50-95 |
+|---|---|---|---|---|---|---|---|
+| 800 | 8 | 0.01 (selected) | 73 | 0.915 | 0.867 | 0.924 | 0.520 |
+| 800 | 8 | 0.005 | 80 | 0.908 | 0.885 | 0.933 | 0.528 |
+
+Pre-set switching rule (decided before the result): switch only if mAP50-95 ≥ 0.530 (+0.01 over the selected run). Result +0.008 is below the threshold, so lr0 = 0.01 is kept. The small gain is noted as a limitation/sensitivity result.
+
+### Synthetic degradation pilot (`src/corrupt.py`, `src/pilot_eval.py`, Sec. 6.2)
+- Implemented the 5 corruptions × 3 levels of proposal Table 1 (Gaussian noise σ 5/15/25; motion blur 3/7/11 px, angle from {0°,45°,90°,135°}; low contrast α .75/.50/.25; low resolution .75/.50/.25× area-down + bilinear-up; impulse noise 0.5/1/2 %). Per-image fixed seed (hash of filename, corruption, level); PNG output to avoid JPEG re-compression; labels copied unchanged.
+- Training-only pilot: corrupted the training **hold-out** (val/test untouched) and evaluated the seed-42 detector (imgsz 800).
+
+| Corruption | Mild | Moderate | Severe |
+|---|---|---|---|
+| Gaussian noise | 0.477 (91 %) | 0.215 (41 %) | 0.076 (14 %) |
+| Motion blur | 0.499 (95 %) | 0.325 (62 %) | 0.105 (20 %) |
+| Low contrast | 0.516 (99 %) | 0.485 (93 %) | 0.387 (74 %) |
+| Low resolution | 0.501 (96 %) | 0.457 (87 %) | 0.272 (52 %) |
+| Impulse noise | 0.002 (0 %) | 0.000 (0 %) | 0.000 (0 %) |
+
+(mAP50-95 on hold-out, % of clean = 0.524.)
+- Visual inspection alone underestimated severity: persons are ≈10×12 px, so blur/downsampling that looks mild at scene level strongly affects detection.
+- Four corruptions show a monotonic severity progression and are kept as in Table 1.
+- Impulse noise collapses detection already at 0.5 %. Diagnosis on one hold-out image (4 persons): clean → 3/4 persons found; impulse 0.5 % → 9 detections, **none** on a real person, all 4 persons missed. Persons in HIT-UAV are tiny warm blobs (≈7×16 px), so isolated black/white pixels resemble person-like points and real persons are no longer separable. This is a genuine detector failure, not a pipeline bug (images and labels verified).
+- **Deviation from proposal Table 1 (decided 2026-12-03):** impulse levels lowered 10× to 0.05 / 0.1 / 0.2 %, because all three planned levels give ≈0 % of clean mAP, leaving no severity progression and almost no correct detections for reliability evaluation. Allowed by Table 1 ("settings frozen after a training-only pilot"); the original result is reported as a pilot finding.
+- Re-run pilot with lowered impulse levels: mild 0.462 (88 %), moderate 0.371 (71 %), severe 0.141 (27 %) mAP50-95 — a usable monotonic progression. **Table 1 settings frozen** (four corruptions as planned, impulse at 0.05/0.1/0.2 %).
+- Full generation (`py src/corrupt.py`): 15 conditions × (val 290 + test 579) = 13,035 corrupted images in `data/corrupted/<corruption>/<level>/`, ≈2.0 GB. Verified: image/label counts per condition, labels identical to clean, image size preserved, impulse pixel counts as expected.
+
+
 
 ### Next steps
 1. Fix detector hyperparameters, then train seeds 123 and 2026.
