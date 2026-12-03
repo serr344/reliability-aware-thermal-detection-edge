@@ -97,6 +97,29 @@ Pre-set switching rule (decided before the result): switch only if mAP50-95 ≥ 
 - Re-run pilot with lowered impulse levels: mild 0.462 (88 %), moderate 0.371 (71 %), severe 0.141 (27 %) mAP50-95 — a usable monotonic progression. **Table 1 settings frozen** (four corruptions as planned, impulse at 0.05/0.1/0.2 %).
 - Full generation (`py src/corrupt.py`): 15 conditions × (val 290 + test 579) = 13,035 corrupted images in `data/corrupted/<corruption>/<level>/`, ≈2.0 GB. Verified: image/label counts per condition, labels identical to clean, image size preserved, impulse pixel counts as expected.
 
+### E1 (preliminary, official val): clean vs. degraded detection (`src/eval_detector.py`)
+3 final detectors (seeds 42/123/2026), imgsz 800, conf 0.001 for mAP. Test split untouched; nothing was tuned on these numbers.
+Clean val: mAP50 0.922 ± 0.008, mAP50-95 **0.518 ± 0.008** (hold-out: 0.519 ± 0.001 → no sign of over-fitting to the hold-out).
+
+mAP50-95, mean ± sd over seeds (% of clean):
+
+| Corruption | Mild | Moderate | Severe |
+|---|---|---|---|
+| Gaussian noise | 0.463 ± 0.010 (90 %) | 0.174 ± 0.028 (34 %) | 0.045 ± 0.029 (9 %) |
+| Motion blur | 0.492 ± 0.008 (95 %) | 0.305 ± 0.002 (59 %) | 0.101 ± 0.006 (19 %) |
+| Low contrast | 0.511 ± 0.006 (99 %) | 0.485 ± 0.007 (94 %) | 0.353 ± 0.011 (68 %) |
+| Low resolution | 0.498 ± 0.006 (96 %) | 0.461 ± 0.007 (89 %) | 0.261 ± 0.013 (50 %) |
+| Impulse noise | 0.456 ± 0.004 (88 %) | 0.367 ± 0.017 (71 %) | 0.151 ± 0.020 (29 %) |
+
+Observations:
+- Every corruption degrades monotonically with severity; at severe level detection keeps 9–68 % of clean mAP50-95, in line with the 30–60 % range reported by Michaelis et al. (2019) for corrupted RGB detection.
+- Hardest: Gaussian noise (9 % at severe) and motion blur (19 %), the latter being the held-out corruption in E7. Mildest: low contrast (68 %).
+- Val results closely reproduce the hold-out pilot (e.g. impulse 88/71/29 % vs. 88/71/27 %), so the pilot was representative.
+- Seed variability grows sharply under noise (Gaussian severe mAP50 sd 0.083 vs. 0.008 clean): identically trained detectors diverge under shift, supporting repeated seeds and per-detection reliability estimation.
+- Under noise, recall falls much more than precision (seed 42, Gaussian severe: P 0.49, R 0.22 at max-F1) → many persons are missed outright, which no detection-level reliability score can flag (stated limitation, Sec. 8.1).
+- P/R here are at Ultralytics' max-F1 confidence; operating-point P/R at conf 0.25 and missed-person counts will follow with our own matching code.
+
+
 
 
 ### Next steps

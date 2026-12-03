@@ -120,7 +120,7 @@ def generate(splits=("val", "test")):
                     cv2.imwrite(str(root / "images" / split / (p.stem + ".png")), apply(img, p.name, c, li))
                     shutil.copy2(SRC / "labels" / split / (p.stem + ".txt"), root / "labels" / split)
             (root / "data.yaml").write_text(
-                f"path: {root.resolve().as_posix()}\nval: images/val\ntest: images/test\nnames:\n  0: person\n")
+                f"path: {root.resolve().as_posix()}\ntrain: images/val\nval: images/val\ntest: images/test\nnames:\n  0: person\n")  # train key required by Ultralytics, unused
             print(f"{c:<15} {lvl:<9} done")
 
 
