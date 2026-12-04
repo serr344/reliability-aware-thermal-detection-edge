@@ -4,6 +4,37 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
+## Status at a glance (as of 2026-12-04)
+
+| Proposal step | Status | Evidence |
+|---|---|---|
+| Data: HIT-UAV Person, official splits + training hold-out (Sec. 7) | ✅ done | `src/prepare_person.py`, split table below |
+| Detector: YOLOv8n fine-tuned, 3 seeds (Sec. 6.1, 9) | ✅ done | hold-out mAP50-95 0.519 ± 0.001 |
+| Synthetic degradations, 5 × 3, training-only pilot (Sec. 6.2, Table 1) | ✅ done, settings frozen | `src/corrupt.py`, pilot tables |
+| E1 clean vs. degraded detection | 🔸 preliminary on val | `src/eval_detector.py`, E1 table |
+| External NMS with suppressed candidates (Sec. 6.3) | 🔸 implemented, verified on one image | `src/detections.py` |
+| Matching, MetaDetect features, shared detection table (Sec. 6.3–6.4) | ⏳ next | — |
+| QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
+| INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
+
+### Code map
+| File | Purpose |
+|---|---|
+| `src/prepare_person.py` | HIT-UAV → YOLO format (Person only), fixed training hold-out, `data.yaml` |
+| `src/train.py` | YOLOv8n training per seed; selection on hold-out only |
+| `src/corrupt.py` | Table 1 corruptions (5 × 3) for val/test; `--pilot` preview grids |
+| `src/pilot_eval.py` | Training-only severity pilot on the corrupted hold-out |
+| `src/eval_detector.py` | E1 (preliminary): 3 seeds × clean + 15 conditions on val |
+| `src/raw_output_test.py` | One-off check that raw (pre-NMS) output + coordinate mapping match Ultralytics |
+| `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
+
+### Deviations from the proposal and open assumptions
+- **Impulse noise levels** lowered 10× (0.05 / 0.1 / 0.2 % instead of 0.5 / 1 / 2 %) after the training-only pilot — see 2026-12-03.
+- **Concrete detector search space** (lr0, imgsz, batch values, SGD, 100 epochs, fitness criterion) is our choice; the proposal only fixes which settings are tuned and on which data.
+- **Night/day split** inferred from filename prefix (`1_` = night); to be confirmed against the HIT-UAV paper.
+- **Preliminary E1 P/R** are Ultralytics max-F1 values, not the proposal's conf 0.25 operating point; will be replaced once our own matching is in place.
+- **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
+
 ---
 
 ## 2026-11-29 (Sun) — Repo setup, data preparation, first detector runs
@@ -67,7 +98,7 @@ Observations:
 (Hold-out metrics. Seed 42's score was also used for selection and may be slightly optimistic; seeds 123/2026 are unbiased.)
 - Seed-to-seed difference in mAP50-95 is ≈0.001, which suggests the ≤0.004 learning-rate differences at 640 px are close to noise level.
 
-## 2026-12-03 (Thu) — LR sensitivity check, final detector settings confirmed
+## 2026-12-03 (Thu) — LR sensitivity check, corruption pipeline, preliminary E1
 
 ### LR sensitivity check at 800 px (seed 42; started 2026-11-30, interrupted at epoch 24, resumed and completed 2026-12-03)
 | imgsz | batch | lr0 | Best epoch | P | R | mAP50 | mAP50-95 |
@@ -118,11 +149,44 @@ Observations:
 - Seed variability grows sharply under noise (Gaussian severe mAP50 sd 0.083 vs. 0.008 clean): identically trained detectors diverge under shift, supporting repeated seeds and per-detection reliability estimation.
 - Under noise, recall falls much more than precision (seed 42, Gaussian severe: P 0.49, R 0.22 at max-F1) → many persons are missed outright, which no detection-level reliability score can flag (stated limitation, Sec. 8.1).
 - P/R here are at Ultralytics' max-F1 confidence; operating-point P/R at conf 0.25 and missed-person counts will follow with our own matching code.
+- Fix during this step: Ultralytics requires a `train:` key in every data YAML even for validation; added to the clean-val YAML and to the 15 corrupted-condition YAMLs (patched in place, images not regenerated). No earlier result was affected.
 
+## 2026-12-04 (Fri) — Raw detector output and external NMS (Sec. 6.3)
 
+### Raw-output check (`src/raw_output_test.py`)
+Goal: confirm we can read the detector's output *before* NMS and map it to original image coordinates, so the NMS can be done externally.
+- Test image (val, used only for code verification): `0_100_30_0_03306.jpg`, 7 annotated persons.
+- Letterbox: 512 × 640 → 640 × 800 (scale 1.25, no padding needed since both sides are multiples of 32).
+- Raw output shape `(1, 5, 10500)`: per candidate cx, cy, w, h, person score; 10,500 candidates from the three detection scales.
+- Score distribution: 149 candidates > 0.001, 47 > 0.25 — almost all candidates are background.
+- Plain NMS (conf 0.25, IoU 0.70) on our raw output vs. Ultralytics `predict()`: same 8 boxes, **max coordinate difference 0.00 px** → raw extraction and coordinate mapping verified.
 
+### External NMS with candidate groups (`src/detections.py`)
+- `raw_candidates()`: all candidates in original 640 × 512 pixels.
+- `greedy_nms()`: standard greedy NMS (IoU 0.70) that, for each kept box, records its **group** — the kept box plus every candidate it suppressed — with their scores and IoUs to the kept box. These groups are the input for the MetaDetect features.
+- Verification on the same image: 47 candidates ≥ 0.25 → 8 kept boxes; group sizes sum to 47 (no candidate lost); kept boxes identical to Ultralytics.
 
-### Next steps
-1. Fix detector hyperparameters, then train seeds 123 and 2026.
-2. Synthetic degradation pipeline (Table 1: Gaussian noise, motion blur, low contrast, low resolution, impulse noise; 3 levels each), with a training-only visual pilot.
-3. NMS-free export + external NMS with candidate tracking for MetaDetect features.
+| Kept score | Group size | Candidate scores min / mean / max | Candidate IoU min / mean | Manual match (IoU ≥ 0.5) |
+|---|---|---|---|---|
+| 0.747 | 4 | 0.313 / 0.620 / 0.747 | 0.90 / 0.96 | ✓ (IoU 0.63) |
+| 0.714 | 5 | 0.370 / 0.563 / 0.714 | 0.83 / 0.92 | ✓ (0.80) |
+| 0.692 | 7 | 0.603 / 0.646 / 0.692 | 0.93 / 0.95 | ✓ (0.80) |
+| 0.674 | 7 | 0.287 / 0.541 / 0.674 | 0.89 / 0.95 | ✗ no person |
+| 0.598 | 6 | 0.360 / 0.510 / 0.598 | 0.92 / 0.95 | ✗ no person |
+| 0.589 | 5 | 0.298 / 0.479 / 0.589 | 0.87 / 0.93 | ✓ (0.60) |
+| 0.481 | 6 | 0.282 / 0.402 / 0.481 | 0.80 / 0.92 | ✓ (0.73) |
+| 0.459 | 7 | 0.305 / 0.387 / 0.459 | 0.85 / 0.92 | ✓ (0.64) |
+
+Manual matching on this image: 6 TP, 2 FP, 1 missed person (precision 0.75, recall 0.86 at conf 0.25).
+
+Observations (single image — illustrative only, not a result):
+- **Confidence alone does not separate correct from incorrect detections:** a false positive (0.674) scores higher than three true positives (0.589, 0.481, 0.459). This is the problem stated in Sec. 2.
+- The two false positives have candidate groups that look like those of true positives (similar group size, score spread, IoU). If this holds at scale, detector/NMS-only features (B4, MetaDetect) cannot catch such errors, which is the motivation for adding image-quality and local thermal-contrast features (QARL). To be tested on thousands of detections.
+- A "false positive" could also be an unannotated person; label noise is noted as a limitation.
+
+### Next steps (updated 2026-12-04)
+1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅
+3. **Matching + detection table** (next): for every image, condition and seed — detections + groups, one-to-one matching at IoU ≥ 0.5 by score (duplicates/unmatched = incorrect), DontCare-overlapping unmatched boxes ignored (raw JSON category 4), missed-person counts; one row per detection. Start with clean val, seed 42; then 15 conditions × 3 seeds.
+4. **MetaDetect features** from the groups (candidate count, score min/max/mean/std, IoU stats, coordinates, area/perimeter, relative-size ratios) → B4.
+5. **Operating-point metrics** at conf 0.25 (P, R, missed persons) replacing the preliminary max-F1 values in E1.
+6. Then: QARL features (Laplacian blur, noise residual, contrast, ring contrast 1.5×), grouped-fold gradient boosting, thresholds, baselines, INT8, Pi 5.
