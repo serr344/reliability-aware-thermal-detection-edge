@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-04)
+## Status at a glance (as of 2026-12-07)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -12,8 +12,9 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | Detector: YOLOv8n fine-tuned, 3 seeds (Sec. 6.1, 9) | ✅ done | hold-out mAP50-95 0.519 ± 0.001 |
 | Synthetic degradations, 5 × 3, training-only pilot (Sec. 6.2, Table 1) | ✅ done, settings frozen | `src/corrupt.py`, pilot tables |
 | E1 clean vs. degraded detection | 🔸 preliminary on val | `src/eval_detector.py`, E1 table |
-| External NMS with suppressed candidates (Sec. 6.3) | 🔸 implemented, verified on one image | `src/detections.py` |
-| Matching, MetaDetect features, shared detection table (Sec. 6.3–6.4) | ⏳ next | — |
+| External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on one image) | `src/detections.py` |
+| Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
+| MetaDetect features (B4) (Sec. 6.3) | ⏳ next | — |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -27,12 +28,14 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/eval_detector.py` | E1 (preliminary): 3 seeds × clean + 15 conditions on val |
 | `src/raw_output_test.py` | One-off check that raw (pre-NMS) output + coordinate mapping match Ultralytics |
 | `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
+| `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
 - **Impulse noise levels** lowered 10× (0.05 / 0.1 / 0.2 % instead of 0.5 / 1 / 2 %) after the training-only pilot — see 2026-12-03.
 - **Concrete detector search space** (lr0, imgsz, batch values, SGD, 100 epochs, fitness criterion) is our choice; the proposal only fixes which settings are tuned and on which data.
 - **Night/day split** inferred from filename prefix (`1_` = night); to be confirmed against the HIT-UAV paper.
-- **Preliminary E1 P/R** are Ultralytics max-F1 values, not the proposal's conf 0.25 operating point; will be replaced once our own matching is in place.
+- **Preliminary E1 P/R** were Ultralytics max-F1 values; operating-point P/R at conf 0.25 from our own matching are now available (2026-12-07).
+- **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
 ---
@@ -184,9 +187,58 @@ Observations (single image — illustrative only, not a result):
 - The two false positives have candidate groups that look like those of true positives (similar group size, score spread, IoU). If this holds at scale, detector/NMS-only features (B4, MetaDetect) cannot catch such errors, which is the motivation for adding image-quality and local thermal-contrast features (QARL). To be tested on thousands of detections.
 - A "false positive" could also be an unannotated person; label noise is noted as a limitation.
 
-### Next steps (updated 2026-12-04)
-1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅
-3. **Matching + detection table** (next): for every image, condition and seed — detections + groups, one-to-one matching at IoU ≥ 0.5 by score (duplicates/unmatched = incorrect), DontCare-overlapping unmatched boxes ignored (raw JSON category 4), missed-person counts; one row per detection. Start with clean val, seed 42; then 15 conditions × 3 seeds.
-4. **MetaDetect features** from the groups (candidate count, score min/max/mean/std, IoU stats, coordinates, area/perimeter, relative-size ratios) → B4.
-5. **Operating-point metrics** at conf 0.25 (P, R, missed persons) replacing the preliminary max-F1 values in E1.
-6. Then: QARL features (Laplacian blur, noise residual, contrast, ring contrast 1.5×), grouped-fold gradient boosting, thresholds, baselines, INT8, Pi 5.
+## 2026-12-06 (Sun) — Round 1 progress report
+- Round 1 progress report (5 pages) written from this log and submitted.
+
+## 2026-12-07 (Mon) — Matching and shared detection table (Sec. 6.3–6.4)
+
+### Matching (`src/match.py`)
+- Per image: raw candidates → external greedy NMS (conf 0.25, IoU 0.70) → one-to-one matching by descending score.
+  - **correct (1):** best still-unmatched Person box with IoU ≥ 0.5
+  - **incorrect (0):** duplicate (IoU ≥ 0.5 only with an already matched person) or no person
+  - **ignored (−1):** unmatched and ≥ 50 % inside a DontCare box (val has only 7 DontCare boxes)
+  - **missed:** persons with no matched detection (counted per image; no row, since there is no detection to score)
+- Ground truth read from the raw JSON (Person + DontCare), not from YOLO labels.
+- Output per split / condition / seed: `runs/tables/det_*.csv` (one row per detection: score, box, label, match IoU, candidate group scores/IoUs) and `runs/tables/img_*.csv` (persons, detections, correct, missed); summary in `runs/tables/summary_val.csv`.
+- Sanity check enforced in code: correct + missed = persons, for every table. Passed for all 48 tables.
+- Runtime for all 48 tables < 10 min on the laptop GPU.
+
+### Results (val, conf 0.25, matching IoU 0.5; counts = mean over 3 seeds, metrics = mean ± sd)
+
+| Condition | Detections | Correct | Incorrect | Missed | Precision | Recall | B1 AUROC (raw score) |
+|---|---|---|---|---|---|---|---|
+| clean | 1290 | 1066 | 221 | 102 | 0.828 ± 0.005 | 0.913 ± 0.013 | 0.907 ± 0.007 |
+| gaussian_noise/mild | 1212 | 986 | 224 | 182 | 0.815 ± 0.010 | 0.844 ± 0.008 | 0.880 ± 0.009 |
+| gaussian_noise/moderate | 637 | 390 | 245 | 778 | 0.640 ± 0.128 | 0.334 ± 0.070 | 0.759 ± 0.031 |
+| gaussian_noise/severe | 183 | 105 | 76 | 1063 | 0.633 ± 0.101 | 0.090 ± 0.066 | 0.696 ± 0.092 |
+| motion_blur/mild | 1210 | 1027 | 180 | 141 | 0.851 ± 0.002 | 0.880 ± 0.013 | 0.887 ± 0.014 |
+| motion_blur/moderate | 987 | 812 | 173 | 356 | 0.824 ± 0.001 | 0.695 ± 0.015 | 0.791 ± 0.016 |
+| motion_blur/severe | 674 | 441 | 232 | 727 | 0.656 ± 0.029 | 0.378 ± 0.010 | 0.663 ± 0.014 |
+| low_contrast/mild | 1242 | 1051 | 188 | 117 | 0.848 ± 0.002 | 0.900 ± 0.006 | 0.897 ± 0.006 |
+| low_contrast/moderate | 1150 | 992 | 156 | 176 | 0.865 ± 0.012 | 0.849 ± 0.004 | 0.878 ± 0.002 |
+| low_contrast/severe | 748 | 662 | 84 | 506 | 0.888 ± 0.016 | 0.567 ± 0.050 | 0.751 ± 0.041 |
+| low_resolution/mild | 1213 | 1037 | 174 | 131 | 0.856 ± 0.002 | 0.888 ± 0.008 | 0.890 ± 0.005 |
+| low_resolution/moderate | 1147 | 984 | 161 | 184 | 0.860 ± 0.008 | 0.842 ± 0.010 | 0.867 ± 0.025 |
+| low_resolution/severe | 834 | 685 | 148 | 483 | 0.823 ± 0.021 | 0.587 ± 0.018 | 0.745 ± 0.030 |
+| impulse_noise/mild | 1490 | 988 | 499 | 180 | 0.666 ± 0.033 | 0.846 ± 0.018 | 0.920 ± 0.010 |
+| impulse_noise/moderate | 1841 | 868 | 971 | 300 | 0.474 ± 0.045 | 0.743 ± 0.027 | 0.906 ± 0.023 |
+| impulse_noise/severe | 2883 | 532 | 2348 | 636 | 0.200 ± 0.075 | 0.456 ± 0.060 | 0.822 ± 0.014 |
+
+Total over 48 tables: **37,881 correct** and **18,238 incorrect** detections.
+
+Observations:
+- Clean operating point: P 0.828, R 0.913. Compared with the max-F1 values in E1 (P ≈ 0.91, R ≈ 0.87) the lower threshold keeps more boxes: higher recall, lower precision.
+- In the first clean table (seed 42), 48 of 227 incorrect detections are duplicates; the rest are background boxes.
+- **Raw-score reliability (B1 preview) drops with severity:** AUROC 0.907 clean → 0.663–0.751 at severe Gaussian noise, motion blur, low contrast and low resolution. This is the problem QARL targets.
+- **Impulse noise creates many false positives** at conf 0.25 (severe: ≈ 2,350 incorrect vs. 530 correct per seed; P 0.20), although its mAP drop was moderate. 11,454 of the 18,238 incorrect detections (63 %) come from impulse conditions. The primary effect averages the 16 conditions equally (Sec. 9), so evaluation is not dominated by impulse; class/condition balance during reliability training must be monitored.
+- **Very few detections under severe Gaussian noise** (seed 2026: 31 detections, 9 incorrect; recall 0.019). Per-condition reliability metrics there will be noisy and must be reported with that caveat.
+- Low contrast: precision rises with severity (0.848 → 0.888) while recall falls; the detector outputs fewer but more confident boxes.
+- Seed variability is largest under Gaussian noise (moderate P sd 0.128, severe recall sd 0.066), consistent with E1.
+- In the first clean table (seed 42), correct detections have larger candidate groups than incorrect ones (mean 7.1 vs. 3.9 candidates), a first sign that MetaDetect features carry signal.
+
+### Next steps (updated 2026-12-07)
+1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅
+4. **MetaDetect features** (next) from the candidate groups (candidate count, score min/max/mean/std, IoU stats, box coordinates, area/perimeter, relative size) → B4.
+5. QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
+7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
