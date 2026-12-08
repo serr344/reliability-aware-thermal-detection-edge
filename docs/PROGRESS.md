@@ -16,7 +16,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
 | Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val) | `src/reliability.py`, `runs/reliability/` |
-| QARL features (quality + local contrast), B6, QARL | ⏳ next | — |
+| QARL features (quality + local contrast), B6, QARL | ✅ first results (val) | `src/quality.py`, `src/reliability.py` |
+| Statistics (bootstrap / permutation), thresholds, calibration, B2, E5, E7 | ⏳ next | — |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -33,6 +34,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/check_nms.py` | External NMS vs. Ultralytics `predict()` on a whole split |
 | `src/features.py` | MetaDetect features (46 per detection) from the candidate groups |
 | `src/reliability.py` | Grouped nested-CV gradient boosting; out-of-fold reliability scores and per-condition AUROC |
+| `src/quality.py` | Global quality (blur, noise, contrast) and local ring-contrast features |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
@@ -313,10 +315,52 @@ Observations:
 - Decision: keep the run-2 protocol for all learned methods, as decided in advance (it matches the reported metric). Run 2 chose lr 0.02 in most folds, again the smallest value; the grid is not widened further, to keep the budget fixed (noted as a limitation).
 - Runtime of run 2: about 1 h for B4 (3 seeds × 5 outer folds × 18 grid points × 3 inner folds, 400 iterations).
 
+### QARL features (`src/quality.py`) and first QARL / B6 results
+Features (Sec. 6.3), from the grayscale image of each condition:
+- Global, shared by all boxes of an image (B6 uses only these): `g_blur` = variance of the Laplacian; `g_noise` = std of (image − 3×3 median); `g_contrast` = std of intensities.
+- Local, per box: `l_diff` = mean intensity inside the box − mean of the ring (box enlarged 1.5× around its centre, minus the box, clipped to the image); `l_absdiff` = |l_diff|.
+- Output `runs/features/quality_val.csv` (56,119 rows). Class means: correct vs. incorrect `l_diff` 22.5 vs. 10.8; `g_noise` 2.6 vs. 4.8; `g_blur` 383 vs. 752 (the Laplacian variance also rises with noise).
+
+`src/reliability.py` now fits B4, B6, MetaDetect + global (E3 middle step) and QARL with identical classifier, folds, condition-balanced weights and tuning grid; only the feature set differs. Saved out-of-fold predictions are reused (B4 was not refitted). Total runtime ≈ 30 min.
+
+| Condition | B1 | B4 | B6 | MetaDetect + global | QARL | QARL − B4 |
+|---|---|---|---|---|---|---|
+| clean | 0.907 | 0.891 | 0.602 | 0.894 | 0.896 | +0.005 |
+| gaussian_noise/mild | 0.880 | 0.872 | 0.626 | 0.876 | 0.874 | +0.002 |
+| gaussian_noise/moderate | 0.759 | 0.840 | 0.539 | 0.843 | 0.844 | +0.004 |
+| gaussian_noise/severe | 0.696 | 0.835 | 0.525 | 0.813 | 0.808 | -0.027 |
+| motion_blur/mild | 0.887 | 0.877 | 0.594 | 0.877 | 0.877 | +0.001 |
+| motion_blur/moderate | 0.791 | 0.832 | 0.569 | 0.829 | 0.832 | -0.000 |
+| motion_blur/severe | 0.663 | 0.692 | 0.516 | 0.694 | 0.695 | +0.003 |
+| low_contrast/mild | 0.897 | 0.879 | 0.476 | 0.884 | 0.885 | +0.006 |
+| low_contrast/moderate | 0.878 | 0.875 | 0.559 | 0.873 | 0.873 | -0.002 |
+| low_contrast/severe | 0.751 | 0.802 | 0.574 | 0.810 | 0.809 | +0.007 |
+| low_resolution/mild | 0.890 | 0.878 | 0.587 | 0.878 | 0.880 | +0.002 |
+| low_resolution/moderate | 0.867 | 0.864 | 0.596 | 0.863 | 0.862 | -0.001 |
+| low_resolution/severe | 0.745 | 0.792 | 0.511 | 0.803 | 0.803 | +0.011 |
+| impulse_noise/mild | 0.920 | 0.937 | 0.607 | 0.941 | 0.945 | +0.008 |
+| impulse_noise/moderate | 0.906 | 0.952 | 0.565 | 0.955 | 0.960 | +0.008 |
+| impulse_noise/severe | 0.822 | 0.957 | 0.560 | 0.959 | 0.965 | +0.007 |
+| **equal average, mean ± sd over seeds** | 0.829 ± 0.011 | 0.861 ± 0.012 | 0.563 ± 0.010 | 0.862 ± 0.011 | 0.863 ± 0.011 | +0.002 |
+
+| Seed | B1 | B4 | B6 | MetaDetect + global | QARL | QARL − B4 |
+|---|---|---|---|---|---|---|
+| 42 | 0.817 | 0.847 | 0.561 | 0.850 | 0.851 | +0.003 |
+| 123 | 0.839 | 0.869 | 0.574 | 0.871 | 0.872 | +0.003 |
+| 2026 | 0.831 | 0.866 | 0.555 | 0.865 | 0.866 | -0.000 |
+
+Observations (val, out-of-fold; preliminary — no test-set results, no confidence intervals yet):
+- **QARL vs. B4 (primary comparison): +0.002 on the summary metric** (0.863 vs. 0.861; per seed +0.004, +0.003, 0.000). On this first run the quality and local-contrast features add almost nothing on top of MetaDetect. Whether the difference is distinguishable from zero will be decided by the planned paired group bootstrap / permutation test.
+- Per condition QARL − B4 is small (−0.002 to +0.011), except **severe Gaussian noise −0.027**, the condition with the fewest detections (seed 2026: 31) and therefore the noisiest AUROC.
+- E3 split: global quality adds +0.001 (B4 → MetaDetect + global), local contrast another +0.001.
+- **B6 (global quality only) ≈ 0.56.** Expected by design: all boxes of an image share the same global values, so B6 can only rank images, not boxes within an image; within a condition the global quality varies little.
+- The local contrast is informative on its own (univariate AUROC of `l_diff` 0.668 averaged over conditions, 0.89 at severe impulse) but correlated with the detector score (Spearman 0.46), so most of its information is already captured by the score and the candidate group.
+- This is reported as a (so far) negative result for the main hypothesis on val; the protocol is not changed in response to it.
+
 ### Next steps (updated 2026-12-08)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. **QARL features** (next): Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). **Next:** paired group bootstrap / permutation test for QARL − B4; thresholds τhigh / τlow; ECE / D-ECE; B2; E5 day/night; E7 motion blur held out. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3

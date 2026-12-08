@@ -1,8 +1,11 @@
 """Fit and evaluate per-detection reliability models on val with grouped cross-validation (Sec. 6.4, 9).
 
-Methods (more are added as their features become available):
-  b1 : raw detector score, no fitting
-  b4 : MetaDetect - gradient boosting on the 46 MetaDetect features (runs/features/meta_val.csv)
+Methods (all learned ones: same classifier, folds, weights and tuning grid; only the features differ):
+  b1          : raw detector score, no fitting
+  b4          : MetaDetect - 46 MetaDetect features (runs/features/meta_<split>.csv)
+  b6          : global image quality only - g_blur, g_noise, g_contrast (runs/features/quality_<split>.csv)
+  meta_global : MetaDetect + global quality (E3 middle step)
+  qarl        : MetaDetect + global quality + local ring contrast (l_diff, l_absdiff)
 
 Protocol
   - Fitted separately for each detector seed (42, 123, 2026), on all 16 conditions of that seed.
@@ -17,11 +20,13 @@ Protocol
   - Every detection gets an out-of-fold probability of being correct.
 
 Output
-  runs/reliability/oof_val.csv      out-of-fold predictions (one column per method)
-  runs/reliability/auroc_val.csv    AUROC per method, seed and condition
+  runs/reliability/oof_<method>_<split>.csv  out-of-fold predictions per learned method (reused if present)
+  runs/reliability/oof_<split>.csv           all methods side by side
+  runs/reliability/auroc_<split>.csv         AUROC per method, seed and condition
 
 Usage:
-  py src/reliability.py
+  py src/reliability.py                        # fits only methods without a saved oof file
+  py src/reliability.py --methods qarl --overwrite
 """
 import argparse
 import itertools
@@ -94,32 +99,53 @@ def fit_oof(df, feats, outer):
     return p
 
 
+GLOBAL = ["g_blur", "g_noise", "g_contrast"]
+LOCAL = ["l_diff", "l_absdiff"]
+LEARNED = ["b4", "b6", "meta_global", "qarl"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
+    ap.add_argument("--methods", nargs="+", default=LEARNED, choices=LEARNED)
+    ap.add_argument("--overwrite", action="store_true", help="refit methods even if their oof file exists")
     a = ap.parse_args()
 
     meta = pd.read_csv(FEATURES / f"meta_{a.split}.csv")
     meta_feats = [c for c in meta.columns if c not in KEYS]
+    qpath = FEATURES / f"quality_{a.split}.csv"
+    if qpath.exists():
+        meta = meta.merge(pd.read_csv(qpath), on=KEYS, how="left", validate="one_to_one")
+        assert meta[GLOBAL + LOCAL].notna().all().all(), "quality features missing for some detections"
+    feature_sets = {"b4": meta_feats, "b6": GLOBAL, "meta_global": meta_feats + GLOBAL,
+                    "qarl": meta_feats + GLOBAL + LOCAL}
     fold_of = folds_by_image(meta["image"], N_OUTER, FOLD_SEED)
-
-    parts = []
-    for seed, df in meta.groupby("seed"):
-        df = df.reset_index(drop=True)
-        outer = df["image"].map(fold_of).to_numpy()
-        print(f"seed {seed}: {len(df)} detections")
-        res = df[KEYS].copy()
-        res["fold"] = outer
-        res["b1"] = df["score"]
-        print("  b4 (MetaDetect)")
-        res["b4"] = fit_oof(df, meta_feats, outer)
-        parts.append(res)
-    oof = pd.concat(parts, ignore_index=True)
-
     OUT.mkdir(parents=True, exist_ok=True)
+
+    oof = meta[KEYS].copy()
+    oof["fold"] = oof["image"].map(fold_of)
+    oof["b1"] = meta["score"]
+    methods = ["b1"]
+    for m in LEARNED:
+        path = OUT / f"oof_{m}_{a.split}.csv"
+        if m in a.methods and (a.overwrite or not path.exists()):
+            if not set(feature_sets[m]) <= set(meta.columns):
+                print(f"skip {m}: features not available (run src/quality.py)"); continue
+            parts = []
+            for seed, df in meta.groupby("seed"):
+                df = df.reset_index(drop=True)
+                print(f"{m} | seed {seed}: {len(df)} detections, {len(feature_sets[m])} features", flush=True)
+                res = df[KEYS].copy()
+                res["fold"] = df["image"].map(fold_of)
+                res["p"] = fit_oof(df, feature_sets[m], res["fold"].to_numpy())
+                parts.append(res)
+            pd.concat(parts, ignore_index=True).to_csv(path, index=False)
+        if path.exists():
+            p = pd.read_csv(path)[KEYS + ["p"]].rename(columns={"p": m})
+            oof = oof.merge(p, on=KEYS, how="left", validate="one_to_one")
+            methods.append(m)
     oof.to_csv(OUT / f"oof_{a.split}.csv", index=False)
 
-    methods = ["b1", "b4"]
     rows = []
     for (seed, cond), d in oof.groupby(["seed", "condition"]):
         for m in methods:
@@ -130,15 +156,16 @@ def main():
     auc.to_csv(OUT / f"auroc_{a.split}.csv", index=False)
 
     # mean over seeds per condition, then the proposal's summary: equal average over the 16 conditions
-    tab = auc.pivot_table(index="condition", columns="method", values="auroc", aggfunc="mean")
-    tab["b4-b1"] = tab["b4"] - tab["b1"]
+    tab = auc.pivot_table(index="condition", columns="method", values="auroc", aggfunc="mean")[methods]
+    if "qarl" in methods and "b4" in methods:
+        tab["qarl-b4"] = tab["qarl"] - tab["b4"]
     order = ["clean"] + sorted(c for c in tab.index if c != "clean")
     print("\nAUROC, mean over 3 seeds")
     print(tab.loc[order].round(3).to_string())
-    per_seed = auc.groupby(["seed", "method"])["auroc"].mean().unstack()
+    per_seed = auc.groupby(["seed", "method"])["auroc"].mean().unstack()[methods]
     print("\nequal average over 16 conditions, per seed")
     print(per_seed.round(3).to_string())
-    print(f"\nmean over seeds: " + ", ".join(f"{m} {per_seed[m].mean():.3f} ± {per_seed[m].std():.3f}" for m in methods))
+    print("\nmean over seeds: " + ", ".join(f"{m} {per_seed[m].mean():.3f} ± {per_seed[m].std():.3f}" for m in methods))
     print(f"-> {OUT / f'oof_{a.split}.csv'}\n-> {OUT / f'auroc_{a.split}.csv'}")
 
 
