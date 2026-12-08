@@ -2,6 +2,8 @@
 
 Methods (all learned ones: same classifier, folds, weights and tuning grid; only the features differ):
   b1          : raw detector score, no fitting
+  b2          : temperature scaling of the raw score, p = sigmoid(logit(score) / T), T > 0 fitted by
+                (condition-balanced) log-loss on the outer-training folds; preserves the ranking of b1
   b4          : MetaDetect - 46 MetaDetect features (runs/features/meta_<split>.csv)
   b6          : global image quality only - g_blur, g_noise, g_contrast (runs/features/quality_<split>.csv)
   meta_global : MetaDetect + global quality (E3 middle step)
@@ -34,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 
@@ -101,7 +104,27 @@ def fit_oof(df, feats, outer):
 
 GLOBAL = ["g_blur", "g_noise", "g_contrast"]
 LOCAL = ["l_diff", "l_absdiff"]
-LEARNED = ["b4", "b6", "meta_global", "qarl"]
+LEARNED = ["b2", "b4", "b6", "meta_global", "qarl"]
+
+
+def fit_b2(df, outer):
+    """Out-of-fold temperature scaling of the raw score."""
+    s = df["score"].clip(1e-6, 1 - 1e-6).to_numpy()
+    z, y, c = np.log(s / (1 - s)), df["label"].to_numpy(float), df["condition"].to_numpy()
+    p = np.zeros(len(df))
+    for k in range(N_OUTER):
+        tr, te = outer != k, outer == k
+        w = balanced_weights(c[tr])
+
+        def nll(log_t):
+            q = 1 / (1 + np.exp(-z[tr] / np.exp(log_t)))
+            q = np.clip(q, 1e-9, 1 - 1e-9)
+            return -(w * (y[tr] * np.log(q) + (1 - y[tr]) * np.log(1 - q))).mean()
+
+        t = np.exp(minimize_scalar(nll, bounds=(-4, 4), method="bounded").x)
+        p[te] = 1 / (1 + np.exp(-z[te] / t))
+        print(f"    fold {k}: T = {t:.3f}", flush=True)
+    return p
 
 
 def main():
@@ -117,7 +140,7 @@ def main():
     if qpath.exists():
         meta = meta.merge(pd.read_csv(qpath), on=KEYS, how="left", validate="one_to_one")
         assert meta[GLOBAL + LOCAL].notna().all().all(), "quality features missing for some detections"
-    feature_sets = {"b4": meta_feats, "b6": GLOBAL, "meta_global": meta_feats + GLOBAL,
+    feature_sets = {"b2": ["score"], "b4": meta_feats, "b6": GLOBAL, "meta_global": meta_feats + GLOBAL,
                     "qarl": meta_feats + GLOBAL + LOCAL}
     fold_of = folds_by_image(meta["image"], N_OUTER, FOLD_SEED)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -137,7 +160,8 @@ def main():
                 print(f"{m} | seed {seed}: {len(df)} detections, {len(feature_sets[m])} features", flush=True)
                 res = df[KEYS].copy()
                 res["fold"] = df["image"].map(fold_of)
-                res["p"] = fit_oof(df, feature_sets[m], res["fold"].to_numpy())
+                outer = res["fold"].to_numpy()
+                res["p"] = fit_b2(df, outer) if m == "b2" else fit_oof(df, feature_sets[m], outer)
                 parts.append(res)
             pd.concat(parts, ignore_index=True).to_csv(path, index=False)
         if path.exists():

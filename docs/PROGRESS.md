@@ -35,6 +35,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/features.py` | MetaDetect features (46 per detection) from the candidate groups |
 | `src/reliability.py` | Grouped nested-CV gradient boosting; out-of-fold reliability scores and per-condition AUROC |
 | `src/quality.py` | Global quality (blur, noise, contrast) and local ring-contrast features |
+| `src/stats.py` | Paired group bootstrap / permutation test, ECE |
+| `src/thresholds.py` | τhigh / τlow selection and three-level label metrics |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
@@ -43,6 +45,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **Night/day split** inferred from filename prefix (`1_` = night); to be confirmed against the HIT-UAV paper.
 - **Preliminary E1 P/R** were Ultralytics max-F1 values; operating-point P/R at conf 0.25 from our own matching are now available (2026-12-07).
 - **Motion blur use (clarified after Round 1 feedback):** the main reliability models are fitted on all five corruptions (Sec. 9); only E7 refits/tunes/thresholds without motion blur and then tests on it. The Round 1 report wording suggested motion blur was excluded everywhere; this was imprecise.
+- **YOLOv8 adaptation of MetaDetect (Revision Note 7):** YOLOv8 has no separate objectness score and we use a single class, so MetaDetect's objectness and class-probability channels collapse into one person score; only score, box geometry and candidate-group statistics are used. Dropout-based features are not applicable (non-dropout detector).
+- **Our implementation choices in reliability fitting:** condition-balanced sample weights and tuning by the equal average of per-condition AUROC; grid depth 2/3/4, lr 0.02/0.05/0.1, min leaf 20/50, 400 iterations; 3 inner folds; ECE with 15 equal-width bins. The proposal fixes which settings are tuned, not their values.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
@@ -356,6 +360,77 @@ Observations (val, out-of-fold; preliminary — no test-set results, no confiden
 - **B6 (global quality only) ≈ 0.56.** Expected by design: all boxes of an image share the same global values, so B6 can only rank images, not boxes within an image; within a condition the global quality varies little.
 - The local contrast is informative on its own (univariate AUROC of `l_diff` 0.668 averaged over conditions, 0.89 at severe impulse) but correlated with the detector score (Spearman 0.46), so most of its information is already captured by the score and the candidate group.
 - This is reported as a (so far) negative result for the main hypothesis on val; the protocol is not changed in response to it.
+
+### Statistical comparison and calibration (`src/stats.py`)
+Out-of-fold val predictions from `reliability.py`; nothing is refitted. 288 of the 290 val images have at least one scored detection and form the resampling groups (each original image carries all its boxes, its 15 corrupted copies and all three seeds).
+
+| Difference (equal average over 16 conditions, mean over seeds) | Estimate | 95 % CI (paired group bootstrap, 2,000) |
+|---|---|---|
+| **QARL − B4 (primary)** | **+0.0020** | **[−0.0021, +0.0061]** |
+| B4 − B1 | +0.0321 | [+0.0221, +0.0418] |
+| QARL − B1 | +0.0341 | [+0.0253, +0.0434] |
+| MetaDetect + global − B4 | +0.0012 | [−0.0027, +0.0045] |
+
+**Primary test:** two-sided paired group permutation test (10,000 exchanges), QARL − B4 = +0.0020, **p = 0.41**. On val, QARL does not differ detectably from MetaDetect in AUROC. B4 and QARL both clearly beat the raw score (intervals far from 0).
+
+ECE (15 equal-width bins; lower is better), mean over seeds:
+
+| Condition | B1 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|
+| clean | 0.191 | 0.029 | 0.032 | 0.024 | 0.025 |
+| gaussian_noise/mild | 0.175 | 0.033 | 0.052 | 0.025 | 0.031 |
+| gaussian_noise/moderate | 0.152 | 0.071 | 0.096 | 0.055 | 0.052 |
+| gaussian_noise/severe | 0.206 | 0.127 | 0.168 | 0.084 | 0.114 |
+| motion_blur/mild | 0.200 | 0.028 | 0.021 | 0.024 | 0.022 |
+| motion_blur/moderate | 0.201 | 0.031 | 0.045 | 0.037 | 0.031 |
+| motion_blur/severe | 0.086 | 0.105 | 0.139 | 0.110 | 0.100 |
+| low_contrast/mild | 0.201 | 0.025 | 0.037 | 0.021 | 0.024 |
+| low_contrast/moderate | 0.225 | 0.037 | 0.025 | 0.028 | 0.029 |
+| low_contrast/severe | 0.319 | 0.103 | 0.025 | 0.038 | 0.039 |
+| low_resolution/mild | 0.202 | 0.027 | 0.028 | 0.028 | 0.024 |
+| low_resolution/moderate | 0.210 | 0.026 | 0.047 | 0.038 | 0.027 |
+| low_resolution/severe | 0.226 | 0.046 | 0.074 | 0.039 | 0.037 |
+| impulse_noise/mild | 0.189 | 0.033 | 0.044 | 0.030 | 0.025 |
+| impulse_noise/moderate | 0.185 | 0.039 | 0.058 | 0.025 | 0.024 |
+| impulse_noise/severe | 0.234 | 0.031 | 0.053 | 0.022 | 0.019 |
+| **equal average, mean ± sd over seeds** | 0.200 ± 0.012 | 0.049 ± 0.003 | 0.059 ± 0.007 | 0.039 ± 0.003 | 0.039 ± 0.003 |
+
+Observations:
+- The raw score is poorly calibrated as a correctness probability (ECE ≈ 0.20); all learned models are much better (0.04–0.06). B2 (temperature scaling) is the proper calibration baseline for B1 and is still to be run.
+- **Global quality improves calibration:** ECE 0.049 (B4) → 0.039 (MetaDetect + global and QARL), lower in all three seeds (sd 0.003). Largest gains where image quality changes the base rate of errors: severe low contrast 0.103 → 0.039, severe Gaussian noise 0.127 → 0.084 (MetaDetect + global) / 0.114 (QARL). The local contrast adds nothing further. No interval for the ECE difference yet (descriptive).
+- Severe motion blur is poorly calibrated for every learned model (≈ 0.10–0.14).
+- So the quality features do not improve ranking within a condition (AUROC) but make the probabilities more trustworthy across conditions — consistent with B6: global quality tells the model *how degraded the image is*, not *which box is wrong*.
+
+### B2, ECE intervals and three-level labels (`reliability.py`, `stats.py`, `src/thresholds.py`)
+**B2 (temperature scaling)**: p = sigmoid(logit(score) / T), T fitted per seed and outer fold by condition-balanced log-loss. T = 0.42–0.47 in all folds (< 1: the raw score is *under*-confident as a correctness probability, e.g. many detections with score ≈ 0.5 are correct). AUROC 0.828 vs. B1 0.829 — identical ranking within a fold; the tiny difference comes from slightly different T across folds.
+
+ECE differences, paired group bootstrap (2,000), equal average over 16 conditions, mean over seeds (negative = better calibrated):
+
+| Difference | Estimate | 95 % CI |
+|---|---|---|
+| **QARL − B4** | **−0.0104** | **[−0.0126, −0.0039]** |
+| MetaDetect + global − B4 | −0.0101 | [−0.0121, −0.0041] |
+| B4 − B2 | −0.0720 | [−0.0759, −0.0585] |
+| QARL − B2 | −0.0824 | [−0.0850, −0.0655] |
+| B2 − B1 | −0.0787 | [−0.0846, −0.0703] |
+
+ECE (mean over seeds): B1 0.200, **B2 0.121**, B4 0.049, B6 0.059, MetaDetect + global 0.039, QARL 0.039.
+- Temperature scaling halves the raw-score ECE but one global T cannot follow the conditions: under severe Gaussian noise and severe low contrast B2 is *worse* than or as bad as B1 (0.262 vs. 0.206; 0.260 vs. 0.319). The learned models adapt per detection.
+- **QARL is better calibrated than B4, with an interval excluding 0** (−0.010; ≈ 21 % lower ECE), driven by the global quality features (MetaDetect + global gives the same gain). This is the main positive result for the quality features on val (descriptive; the pre-registered primary test is AUROC).
+
+**Three-level labels** (`src/thresholds.py`): τhigh = lowest threshold whose reliable group is ≥ 90 % correct, τlow = highest threshold whose unreliable group is ≥ 80 % incorrect, both chosen per seed and outer fold on the out-of-fold predictions of the other four folds (condition-balanced) and applied to the held-out fold. Equal average over 16 conditions, mean (sd) over seeds:
+
+| Method | Reliable precision | Reliable coverage | Incorrect within unreliable | Share of all incorrect labelled unreliable | Uncertain share | Unreliable share |
+|---|---|---|---|---|---|---|
+| B1 | 0.876 (0.007) | 0.652 (0.012) | 0.571 (0.030) | 0.005 (0.005) | 0.345 (0.012) | 0.003 (0.003) |
+| B4 | 0.891 (0.003) | 0.698 (0.016) | 0.707 (0.005) | 0.480 (0.020) | 0.105 (0.021) | 0.197 (0.006) |
+| B6 | 0.803 (0.027) | 0.062 (0.037) | 0.580 (0.035) | 0.054 (0.038) | 0.887 (0.017) | 0.051 (0.036) |
+| MetaDetect + global | 0.891 (0.001) | 0.717 (0.015) | 0.710 (0.014) | 0.500 (0.013) | 0.078 (0.016) | 0.205 (0.004) |
+| QARL | 0.892 (0.002) | 0.716 (0.021) | 0.706 (0.009) | 0.506 (0.010) | 0.077 (0.021) | 0.208 (0.005) |
+
+- **The raw score cannot form an unreliable group**: with B1 only 0.3 % of detections fall below τlow and 0.5 % of incorrect detections are caught (all detections already have score ≥ 0.25, and low scores are not mostly wrong). B4 / QARL label ≈ 20 % of detections unreliable and catch ≈ 48–51 % of all incorrect detections, and leave far fewer detections "uncertain" (8–10 % vs. 35 %).
+- QARL vs. B4: slightly higher reliable coverage (0.716 vs. 0.698) and incorrect captured (0.506 vs. 0.480); no intervals yet.
+- **Targets are not met out-of-sample on the per-condition average**: reliable precision 0.89 (target 0.90), incorrect within unreliable ≈ 0.71 (target 0.80). Thresholds are pooled over conditions, so the rate varies by condition: reliable precision 0.92–0.94 on clean / low contrast / low resolution, but 0.73 at severe motion blur and 0.80–0.84 at severe impulse / Gaussian noise (QARL). Reported as is; a per-condition threshold is not possible in deployment because the condition is unknown.
 
 ### Next steps (updated 2026-12-08)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
