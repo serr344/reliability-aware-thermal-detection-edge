@@ -15,7 +15,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on one image) | `src/detections.py` |
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
-| Reliability fitting (grouped CV), B1 vs. B4 | ⏳ next | `src/reliability.py` |
+| Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val) | `src/reliability.py`, `runs/reliability/` |
+| QARL features (quality + local contrast), B6, QARL | ⏳ next | — |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -31,6 +32,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
 | `src/check_nms.py` | External NMS vs. Ultralytics `predict()` on a whole split |
 | `src/features.py` | MetaDetect features (46 per detection) from the candidate groups |
+| `src/reliability.py` | Grouped nested-CV gradient boosting; out-of-fold reliability scores and per-condition AUROC |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
@@ -269,10 +271,52 @@ Our kept boxes are paired with Ultralytics `predict()` boxes by IoU ≥ 0.9 (pai
 - Per detection, 46 features: kept box (score, x1, y1, x2, y2, area, perimeter, area/perimeter, number of candidates, `iou_pb` = max IoU with another kept box in the same image) and min / max / mean / std over its candidate group of score, IoU with the kept box, x1, y1, x2, y2, area, perimeter and area/perimeter (9 × 4 = 36). Dropout-based MetaDetect features are not used (non-dropout detector).
 - DontCare-ignored detections are dropped. Output `runs/features/meta_val.csv`: **56,119 detections × 46 features** (37,881 correct, 18,238 incorrect).
 
+### Reliability fitting: B1 vs. B4 on val (`src/reliability.py`)
+Protocol (Sec. 6.4, 9): separate model per detector seed, trained on all 16 conditions of that seed (main models see all five corruptions; E7 comes later). Outer 5-fold CV grouped by original image (an image's clean and 15 corrupted copies are always in the same fold; fixed fold map, seed 0, shared by all methods and seeds, so comparisons are paired). Hyperparameters tuned by grouped 3-fold CV inside the outer-training part only, same grid for every learned method. B1 = raw detector score (not fitted); B4 = `HistGradientBoostingClassifier` on the 46 MetaDetect features. Metric: AUROC (correct vs. incorrect) per condition, equal average over the 16 conditions, then mean ± sd over seeds.
+
+**Run 1** (grid: depth 2/3/4, lr 0.05/0.1, min leaf 20/50, 200 iterations; unweighted; tuning by pooled AUROC).
+**Run 2** (changes decided before any QARL result and applied to every learned method — B4, B6, QARL):
+1. *Condition-balanced sample weights* (every condition has the same total weight) and tuning by the equal average of per-condition AUROC, so training and model selection optimise the same quantity that is reported. Reason: 63 % of incorrect detections come from impulse noise, and in run 1 B4 was slightly below B1 on clean/mild conditions; the hypothesis was that impulse errors dominated training.
+2. *Wider grid*: lr 0.02/0.05/0.1, 400 iterations (run 1 always chose the smallest lr, 0.05, at the grid edge).
+
+| Condition | B1 | B4 run 1 | B4 run 2 | B4 − B1 (run 2) |
+|---|---|---|---|---|
+| clean | 0.907 | 0.894 | 0.891 | -0.016 |
+| gaussian_noise/mild | 0.880 | 0.873 | 0.872 | -0.008 |
+| gaussian_noise/moderate | 0.759 | 0.841 | 0.840 | +0.081 |
+| gaussian_noise/severe | 0.696 | 0.833 | 0.835 | +0.139 |
+| motion_blur/mild | 0.887 | 0.880 | 0.877 | -0.011 |
+| motion_blur/moderate | 0.791 | 0.827 | 0.832 | +0.040 |
+| motion_blur/severe | 0.663 | 0.695 | 0.692 | +0.029 |
+| low_contrast/mild | 0.897 | 0.883 | 0.879 | -0.018 |
+| low_contrast/moderate | 0.878 | 0.875 | 0.875 | -0.003 |
+| low_contrast/severe | 0.751 | 0.801 | 0.802 | +0.051 |
+| low_resolution/mild | 0.890 | 0.882 | 0.878 | -0.012 |
+| low_resolution/moderate | 0.867 | 0.867 | 0.864 | -0.003 |
+| low_resolution/severe | 0.745 | 0.792 | 0.792 | +0.047 |
+| impulse_noise/mild | 0.920 | 0.941 | 0.937 | +0.017 |
+| impulse_noise/moderate | 0.906 | 0.955 | 0.952 | +0.046 |
+| impulse_noise/severe | 0.822 | 0.959 | 0.957 | +0.135 |
+| **equal average, mean ± sd over seeds** | **0.829 ± 0.011** | 0.862 ± 0.010 | **0.861 ± 0.012** | +0.032 |
+
+| Seed | B1 | B4 run 1 | B4 run 2 |
+|---|---|---|---|
+| 42 | 0.817 | 0.851 | 0.847 |
+| 123 | 0.839 | 0.869 | 0.869 |
+| 2026 | 0.831 | 0.867 | 0.866 |
+
+Observations:
+- **B4 beats B1 on the summary metric in every seed** (+0.030 to +0.036; 0.861 vs. 0.829). Candidate-group information adds to the raw score.
+- The gain is concentrated where the raw score fails: severe Gaussian noise +0.139, severe impulse +0.135, moderate Gaussian +0.081, severe low contrast / low resolution ≈ +0.05. Motion blur gains least (+0.03 at severe).
+- On clean and mild conditions B4 is 0.003–0.018 **below** B1, although the score is one of its features.
+- **Run 2 did not change the results** (summary 0.861 vs. 0.862; clean −0.016 vs. −0.013). The impulse-dominance hypothesis is therefore not supported: the small loss on clean/mild data is not caused by condition imbalance. A likely explanation is that a single model fitted across all conditions trades a little within-condition ranking on easy conditions for large gains on hard ones; to be checked later (e.g. per-condition feature importance), not tuned away on val.
+- Decision: keep the run-2 protocol for all learned methods, as decided in advance (it matches the reported metric). Run 2 chose lr 0.02 in most folds, again the smallest value; the grid is not widened further, to keep the budget fixed (noted as a limitation).
+- Runtime of run 2: about 1 h for B4 (3 seeds × 5 outer folds × 18 grid points × 3 inner folds, 400 iterations).
+
 ### Next steps (updated 2026-12-08)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
-4b. **Grouped-CV gradient boosting for B4 and first B1 vs. B4 AUROC** (next, `src/reliability.py`).
-5. QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
+5. **QARL features** (next): Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3

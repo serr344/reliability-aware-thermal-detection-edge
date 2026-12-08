@@ -1,0 +1,146 @@
+"""Fit and evaluate per-detection reliability models on val with grouped cross-validation (Sec. 6.4, 9).
+
+Methods (more are added as their features become available):
+  b1 : raw detector score, no fitting
+  b4 : MetaDetect - gradient boosting on the 46 MetaDetect features (runs/features/meta_val.csv)
+
+Protocol
+  - Fitted separately for each detector seed (42, 123, 2026), on all 16 conditions of that seed.
+  - Outer 5-fold CV grouped by ORIGINAL image: an image's clean copy and its 15 corrupted copies are
+    always in the same fold. The fold assignment is fixed (seed 0) and shared by all methods and seeds.
+  - Condition-balanced sample weights: every condition gets the same total weight in training, matching
+    the evaluation (equal average over the 16 conditions). Without them, impulse noise (63 % of all
+    incorrect detections) dominated training (run 1, 2026-12-08).
+  - Inner tuning: grouped 3-fold CV on the outer-training part only, same grid for every method
+    (max_depth, learning_rate, min_samples_leaf; max_iter 400), selected by the equal average of the
+    per-condition AUROC.
+  - Every detection gets an out-of-fold probability of being correct.
+
+Output
+  runs/reliability/oof_val.csv      out-of-fold predictions (one column per method)
+  runs/reliability/auroc_val.csv    AUROC per method, seed and condition
+
+Usage:
+  py src/reliability.py
+"""
+import argparse
+import itertools
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import roc_auc_score
+
+FEATURES = Path("runs/features")
+OUT = Path("runs/reliability")
+KEYS = ["image", "condition", "seed", "det_id", "label"]
+N_OUTER, N_INNER, FOLD_SEED = 5, 3, 0
+GRID = {"max_depth": [2, 3, 4], "learning_rate": [0.02, 0.05, 0.1], "min_samples_leaf": [20, 50]}
+MAX_ITER = 400
+
+
+def folds_by_image(images, n, seed):
+    """Deterministic image -> fold map."""
+    uniq = np.array(sorted(set(images)))
+    perm = np.random.default_rng(seed).permutation(len(uniq))
+    return dict(zip(uniq[perm], np.arange(len(uniq)) % n))
+
+
+def make_model(params):
+    return HistGradientBoostingClassifier(max_iter=MAX_ITER, random_state=0, **params)
+
+
+def balanced_weights(cond):
+    """Each condition gets the same total weight; mean weight is 1."""
+    vals, inv, counts = np.unique(cond, return_inverse=True, return_counts=True)
+    return (len(cond) / (len(vals) * counts))[inv]
+
+
+def cond_auroc(y, p, cond):
+    """Equal average of the per-condition AUROC (conditions with one class only are skipped)."""
+    aucs = [roc_auc_score(y[cond == c], p[cond == c]) for c in np.unique(cond) if len(set(y[cond == c])) == 2]
+    return float(np.mean(aucs))
+
+
+def tune(X, y, groups, cond):
+    """Pick the grid point with the best mean (condition-averaged) AUROC over grouped inner folds."""
+    fmap = folds_by_image(groups, N_INNER, FOLD_SEED + 1)
+    inner = np.array([fmap[g] for g in groups])
+    best, best_auc = None, -1
+    for values in itertools.product(*GRID.values()):
+        params = dict(zip(GRID, values))
+        aucs = []
+        for k in range(N_INNER):
+            tr, va = inner != k, inner == k
+            m = make_model(params).fit(X[tr], y[tr], sample_weight=balanced_weights(cond[tr]))
+            aucs.append(cond_auroc(y[va], m.predict_proba(X[va])[:, 1], cond[va]))
+        if np.mean(aucs) > best_auc:
+            best, best_auc = params, np.mean(aucs)
+    return best
+
+
+def fit_oof(df, feats, outer):
+    """Out-of-fold probabilities for one seed's detections."""
+    X, y, g = df[feats].to_numpy(float), df["label"].to_numpy(int), df["image"].to_numpy()
+    c = df["condition"].to_numpy()
+    p = np.zeros(len(df))
+    for k in range(N_OUTER):
+        tr, te = outer != k, outer == k
+        params = tune(X[tr], y[tr], g[tr], c[tr])
+        m = make_model(params).fit(X[tr], y[tr], sample_weight=balanced_weights(c[tr]))
+        p[te] = m.predict_proba(X[te])[:, 1]
+        print(f"    fold {k}: {params}", flush=True)
+    return p
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", default="val")
+    a = ap.parse_args()
+
+    meta = pd.read_csv(FEATURES / f"meta_{a.split}.csv")
+    meta_feats = [c for c in meta.columns if c not in KEYS]
+    fold_of = folds_by_image(meta["image"], N_OUTER, FOLD_SEED)
+
+    parts = []
+    for seed, df in meta.groupby("seed"):
+        df = df.reset_index(drop=True)
+        outer = df["image"].map(fold_of).to_numpy()
+        print(f"seed {seed}: {len(df)} detections")
+        res = df[KEYS].copy()
+        res["fold"] = outer
+        res["b1"] = df["score"]
+        print("  b4 (MetaDetect)")
+        res["b4"] = fit_oof(df, meta_feats, outer)
+        parts.append(res)
+    oof = pd.concat(parts, ignore_index=True)
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    oof.to_csv(OUT / f"oof_{a.split}.csv", index=False)
+
+    methods = ["b1", "b4"]
+    rows = []
+    for (seed, cond), d in oof.groupby(["seed", "condition"]):
+        for m in methods:
+            auc = roc_auc_score(d["label"], d[m]) if d["label"].nunique() == 2 else np.nan
+            rows.append({"seed": seed, "condition": cond, "method": m, "auroc": auc,
+                         "n": len(d), "n_incorrect": int((d["label"] == 0).sum())})
+    auc = pd.DataFrame(rows)
+    auc.to_csv(OUT / f"auroc_{a.split}.csv", index=False)
+
+    # mean over seeds per condition, then the proposal's summary: equal average over the 16 conditions
+    tab = auc.pivot_table(index="condition", columns="method", values="auroc", aggfunc="mean")
+    tab["b4-b1"] = tab["b4"] - tab["b1"]
+    order = ["clean"] + sorted(c for c in tab.index if c != "clean")
+    print("\nAUROC, mean over 3 seeds")
+    print(tab.loc[order].round(3).to_string())
+    per_seed = auc.groupby(["seed", "method"])["auroc"].mean().unstack()
+    print("\nequal average over 16 conditions, per seed")
+    print(per_seed.round(3).to_string())
+    print(f"\nmean over seeds: " + ", ".join(f"{m} {per_seed[m].mean():.3f} ± {per_seed[m].std():.3f}" for m in methods))
+    print(f"-> {OUT / f'oof_{a.split}.csv'}\n-> {OUT / f'auroc_{a.split}.csv'}")
+
+
+if __name__ == "__main__":
+    main()
