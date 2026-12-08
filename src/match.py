@@ -14,6 +14,7 @@ Usage:
   py src/match.py                                   # clean val, seed 42
   py src/match.py --condition gaussian_noise/severe --seed 123
   py src/match.py --all                             # 16 conditions x 3 seeds + summary table
+  py src/match.py --all --overwrite                 # rebuild all tables
 """
 import argparse
 import csv
@@ -115,7 +116,7 @@ def run(net, gt, split, condition, seed):
     with open(det_csv, "w", newline="") as fd, open(img_csv, "w", newline="") as fi:
         wd, wi = csv.writer(fd), csv.writer(fi)
         wd.writerow(["image", "condition", "seed", "det_id", "score", "x1", "y1", "x2", "y2",
-                     "label", "match_iou", "n_cand", "cand_scores", "cand_ious"])
+                     "label", "match_iou", "n_cand", "cand_scores", "cand_ious", "cand_boxes"])
         wi.writerow(["image", "condition", "seed", "n_persons", "n_det", "n_correct", "n_missed"])
         for fname in sorted(gt):
             persons, dontcare = gt[fname]
@@ -128,7 +129,8 @@ def run(net, gt, split, condition, seed):
                 wd.writerow([fname, condition, seed, i, f"{k['score']:.5f}",
                              *[f"{v:.2f}" for v in k["box"]], lab, f"{iou:.4f}", len(k["cand_scores"]),
                              json.dumps([round(s, 5) for s in k["cand_scores"]]),
-                             json.dumps([round(v, 4) for v in k["cand_ious"]])])
+                             json.dumps([round(v, 4) for v in k["cand_ious"]]),
+                             json.dumps([[round(c, 1) for c in b] for b in k["cand_boxes"]])])
             wi.writerow([fname, condition, seed, len(persons), len(kept), labels.count(1), missed])
 
 
@@ -153,6 +155,7 @@ def main():
     ap.add_argument("--condition", default="clean", help="clean or <corruption>/<level>")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--all", action="store_true", help="all 16 conditions x 3 seeds (skips finished tables)")
+    ap.add_argument("--overwrite", action="store_true", help="with --all: rebuild tables that already exist")
     a = ap.parse_args()
     gt = load_gt(a.split)
 
@@ -172,7 +175,7 @@ def main():
     for seed in WEIGHTS:
         net = None
         for cond in CONDITIONS:
-            if not all(p.exists() for p in out_paths(a.split, cond, seed)):
+            if a.overwrite or not all(p.exists() for p in out_paths(a.split, cond, seed)):
                 net = net or load_net(seed)
                 run(net, gt, a.split, cond, seed)
             s = summarize(a.split, cond, seed)

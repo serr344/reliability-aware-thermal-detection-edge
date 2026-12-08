@@ -32,7 +32,8 @@ def greedy_nms(boxes, scores, conf=0.25, iou_thr=NMS_IOU):
     """Greedy NMS that records suppressed candidates.
 
     Returns a list of dicts, one per kept box (highest score first):
-      box, score, cand_scores (kept + suppressed), cand_ious (IoU of each candidate with the kept box)
+      box, score, cand_scores (kept + suppressed), cand_ious (IoU of each candidate with the kept box),
+      cand_boxes (xyxy of each candidate)
     """
     m = scores >= conf
     boxes, scores = boxes[m], scores[m]
@@ -52,6 +53,7 @@ def greedy_nms(boxes, scores, conf=0.25, iou_thr=NMS_IOU):
             "score": scores[i].item(),
             "cand_scores": scores[group].tolist(),     # first one is the kept box itself
             "cand_ious": ious[group].tolist(),
+            "cand_boxes": boxes[group].tolist(),       # xyxy of every candidate in the group
         })
     return kept
 

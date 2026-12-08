@@ -14,7 +14,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | E1 clean vs. degraded detection | 🔸 preliminary on val | `src/eval_detector.py`, E1 table |
 | External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on one image) | `src/detections.py` |
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
-| MetaDetect features (B4) (Sec. 6.3) | ⏳ next | — |
+| MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
+| Reliability fitting (grouped CV), B1 vs. B4 | ⏳ next | `src/reliability.py` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -28,6 +29,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/eval_detector.py` | E1 (preliminary): 3 seeds × clean + 15 conditions on val |
 | `src/raw_output_test.py` | One-off check that raw (pre-NMS) output + coordinate mapping match Ultralytics |
 | `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
+| `src/check_nms.py` | External NMS vs. Ultralytics `predict()` on a whole split |
+| `src/features.py` | MetaDetect features (46 per detection) from the candidate groups |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
@@ -35,6 +38,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **Concrete detector search space** (lr0, imgsz, batch values, SGD, 100 epochs, fitness criterion) is our choice; the proposal only fixes which settings are tuned and on which data.
 - **Night/day split** inferred from filename prefix (`1_` = night); to be confirmed against the HIT-UAV paper.
 - **Preliminary E1 P/R** were Ultralytics max-F1 values; operating-point P/R at conf 0.25 from our own matching are now available (2026-12-07).
+- **Motion blur use (clarified after Round 1 feedback):** the main reliability models are fitted on all five corruptions (Sec. 9); only E7 refits/tunes/thresholds without motion blur and then tests on it. The Round 1 report wording suggested motion blur was excluded everywhere; this was imprecise.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
@@ -236,9 +240,39 @@ Observations:
 - Seed variability is largest under Gaussian noise (moderate P sd 0.128, severe recall sd 0.066), consistent with E1.
 - In the first clean table (seed 42), correct detections have larger candidate groups than incorrect ones (mean 7.1 vs. 3.9 candidates), a first sign that MetaDetect features carry signal.
 
-### Next steps (updated 2026-12-07)
-1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅
-4. **MetaDetect features** (next) from the candidate groups (candidate count, score min/max/mean/std, IoU stats, box coordinates, area/perimeter, relative size) → B4.
+## 2026-12-08 (Tue) — Round 1 feedback; external NMS checked on the whole val split
+
+### Round 1 feedback (received 2026-12-08) — actions
+- Matching, DontCare rule, per-condition correct/incorrect counts and P/R at conf 0.25: already done on 2026-12-07.
+- Motion-blur use clarified (see Deviations & assumptions).
+- External NMS checked at scale (below).
+- Timeline with dates and drop order (B5 first, then B3) to be given in the Round 2 report; Raspberry Pi 5 is available, so an early FP32/INT8 smoke test is moved forward to 10–11 Dec.
+- Round 2 (full report draft) due 22 Dec 2026.
+
+### External NMS vs. Ultralytics on the whole val split (`src/check_nms.py`, seed 42)
+Our kept boxes are paired with Ultralytics `predict()` boxes by IoU ≥ 0.9 (pairing by score order is unreliable because near-equal scores swap order).
+
+| Condition | Images | Same box count | Ours | Ultralytics | Paired | Max \|Δscore\| | Max \|Δbox\| (px) |
+|---|---|---|---|---|---|---|---|
+| clean | 290 | 289 | 1279 | 1278 | 1278 | 0.00116 | 0.060 |
+| gaussian_noise/severe | 290 | 289 | 181 | 182 | 181 | 0.00215 | 0.028 |
+| motion_blur/moderate | 290 | 289 | 964 | 963 | 963 | 0.00137 | 0.185 |
+| impulse_noise/severe | 290 | 282 | 4025 | 4016 | 4014 | 0.00168 | 0.669 |
+
+- 6,436 of 6,449 of our boxes (99.8 %) have an Ultralytics partner; box coordinates agree within 0.7 px and scores within 0.002.
+- 16 unpaired boxes in total: 11 have a score of 0.2500–0.2505, i.e. they sit exactly on the conf 0.25 threshold and flip because of the tiny score differences. The other 5 are in two impulse-severe images: two near-tie pairs (0.3409 vs 0.3406, 0.5134 vs 0.5134) where a slightly different box survives NMS, plus one extra box (0.27) in one of these images as a knock-on effect.
+- Cause of the score differences: Ultralytics fuses Conv+BN layers in `predict()` and the GPU uses TF32 arithmetic, which changes scores in the third decimal. This is numerical noise, not a logic difference.
+- Conclusion: the external NMS reproduces Ultralytics at scale; remaining differences are threshold ties. To be repeated for the INT8 model.
+
+### MetaDetect features (`src/features.py`, B4)
+- `detections.py` now also returns each candidate's box; `match.py` writes it as a `cand_boxes` column. All 48 tables were rebuilt (`--all --overwrite`); labels and counts are unchanged.
+- Per detection, 46 features: kept box (score, x1, y1, x2, y2, area, perimeter, area/perimeter, number of candidates, `iou_pb` = max IoU with another kept box in the same image) and min / max / mean / std over its candidate group of score, IoU with the kept box, x1, y1, x2, y2, area, perimeter and area/perimeter (9 × 4 = 36). Dropout-based MetaDetect features are not used (non-dropout detector).
+- DontCare-ignored detections are dropped. Output `runs/features/meta_val.csv`: **56,119 detections × 46 features** (37,881 correct, 18,238 incorrect).
+
+### Next steps (updated 2026-12-08)
+1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
+4b. **Grouped-CV gradient boosting for B4 and first B1 vs. B4 AUROC** (next, `src/reliability.py`).
 5. QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
+T3
