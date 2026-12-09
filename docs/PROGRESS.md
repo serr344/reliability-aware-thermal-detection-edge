@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-07)
+## Status at a glance (as of 2026-12-09)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -17,7 +17,9 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
 | Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val) | `src/reliability.py`, `runs/reliability/` |
 | QARL features (quality + local contrast), B6, QARL | ✅ first results (val) | `src/quality.py`, `src/reliability.py` |
-| Statistics (bootstrap / permutation), thresholds, calibration, B2, E5, E7 | ⏳ next | — |
+| Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val) | `src/stats.py`, `src/thresholds.py` |
+| E5 day / night | ✅ done (val) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
+| E7 motion blur held out | ⏳ next | — |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -37,12 +39,13 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/quality.py` | Global quality (blur, noise, contrast) and local ring-contrast features |
 | `src/stats.py` | Paired group bootstrap / permutation test, ECE |
 | `src/thresholds.py` | τhigh / τlow selection and three-level label metrics |
+| `src/daynight.py` | E5: detection and reliability metrics per day / night subset (no refit) |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
 - **Impulse noise levels** lowered 10× (0.05 / 0.1 / 0.2 % instead of 0.5 / 1 / 2 %) after the training-only pilot — see 2026-12-03.
 - **Concrete detector search space** (lr0, imgsz, batch values, SGD, 100 epochs, fitness criterion) is our choice; the proposal only fixes which settings are tuned and on which data.
-- **Night/day split** inferred from filename prefix (`1_` = night); to be confirmed against the HIT-UAV paper.
+- **Night/day split** inferred from filename prefix (`0_` = day, `1_` = night). The dataset README does not define the prefix; visual check of val images (`0_`: sun-heated surfaces with tree shadows; `1_`: uniform cool background, bright persons) supports it (2026-12-09). Treated as an assumption.
 - **Preliminary E1 P/R** were Ultralytics max-F1 values; operating-point P/R at conf 0.25 from our own matching are now available (2026-12-07).
 - **Motion blur use (clarified after Round 1 feedback):** the main reliability models are fitted on all five corruptions (Sec. 9); only E7 refits/tunes/thresholds without motion blur and then tests on it. The Round 1 report wording suggested motion blur was excluded everywhere; this was imprecise.
 - **YOLOv8 adaptation of MetaDetect (Revision Note 7):** YOLOv8 has no separate objectness score and we use a single class, so MetaDetect's objectness and class-probability channels collapse into one person score; only score, box geometry and candidate-group statistics are used. Dropout-based features are not applicable (non-dropout detector).
@@ -74,7 +77,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | **total** | **2898** | **11312** | 1207 | 1981 |
 
 Person box totals match the raw annotations exactly (train + holdout = 8533, val = 1168, test = 2611).
-\*Night = filename prefix `1_` (assumption, to be confirmed against the HIT-UAV paper).
+\*Night = filename prefix `1_` (assumption supported by a visual check, see Deviations).
 
 ### 3. Detector training (`src/train.py`, Sec. 6.1, 9)
 - COCO-pretrained YOLOv8n, fine-tuned on train, validated on hold-out; 100 epochs; `best.pt` selected by hold-out fitness (0.1·mAP50 + 0.9·mAP50-95).
@@ -432,10 +435,52 @@ ECE (mean over seeds): B1 0.200, **B2 0.121**, B4 0.049, B6 0.059, MetaDetect + 
 - QARL vs. B4: slightly higher reliable coverage (0.716 vs. 0.698) and incorrect captured (0.506 vs. 0.480); no intervals yet.
 - **Targets are not met out-of-sample on the per-condition average**: reliable precision 0.89 (target 0.90), incorrect within unreliable ≈ 0.71 (target 0.80). Thresholds are pooled over conditions, so the rate varies by condition: reliable precision 0.92–0.94 on clean / low contrast / low resolution, but 0.73 at severe motion blur and 0.80–0.84 at severe impulse / Gaussian noise (QARL). Reported as is; a per-condition threshold is not possible in deployment because the condition is unknown.
 
-### Next steps (updated 2026-12-08)
+## 2026-12-09 (Wed) — E5 day / night (`src/daynight.py`)
+
+**Setup (Sec. 7–8: day/night subsets evaluated separately).** No refit: the out-of-fold predictions of the main reliability models (fitted on all val images) are split by filename prefix and scored per subset. Same aggregation as the main analysis (equal average over 16 conditions, then mean over seeds). Paired group bootstrap (2,000) resamples original images *within* each subset (descriptive).
+
+| Subset | Images | Persons | Scored detections (all conditions, seeds) |
+|---|---|---|---|
+| day (`0_`) | 95 | 308 | 14,042 |
+| night (`1_`) | 195 | 860 | 42,077 |
+
+Detection at the operating point (conf 0.25, IoU 0.5), mean over seeds, clean | mean of 15 corrupted:
+
+| Subset | Precision | Recall | Missed persons per condition |
+|---|---|---|---|
+| day | 0.731 \| 0.599 | 0.866 \| 0.540 | 41 \| 142 |
+| night | 0.866 \| 0.758 | 0.929 \| 0.703 | 61 \| 256 |
+
+Reliability, equal average over 16 conditions, mean ± sd over seeds:
+
+| Subset | Metric | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|---|
+| day | AUROC | 0.754 ± 0.008 | 0.754 ± 0.008 | 0.794 ± 0.007 | 0.517 ± 0.025 | 0.786 ± 0.018 | 0.786 ± 0.017 |
+| night | AUROC | 0.842 ± 0.016 | 0.841 ± 0.016 | 0.873 ± 0.014 | 0.551 ± 0.005 | 0.873 ± 0.011 | 0.875 ± 0.011 |
+| day | ECE | 0.202 ± 0.020 | 0.149 ± 0.022 | 0.086 ± 0.006 | 0.139 ± 0.019 | 0.090 ± 0.009 | 0.091 ± 0.010 |
+| night | ECE | 0.210 ± 0.008 | 0.121 ± 0.018 | 0.053 ± 0.002 | 0.064 ± 0.004 | 0.043 ± 0.002 | 0.042 ± 0.002 |
+
+Clean only (AUROC): day B1 0.849, B4 0.830, QARL 0.827; night B1 0.923, B4 0.909, QARL 0.915 — B4 / QARL below B1 on clean in both subsets, as in the pooled analysis.
+
+Paired group bootstrap within subset, 95 % CI:
+
+| Difference | Day | Night |
+|---|---|---|
+| AUROC B4 − B1 | +0.040 [+0.009, +0.070] | +0.031 [+0.020, +0.042] |
+| AUROC QARL − B4 | −0.008 [−0.016, −0.0003] | +0.002 [−0.003, +0.007] |
+| ECE QARL − B4 | +0.005 [−0.006, +0.016] | −0.011 [−0.013, −0.006] |
+
+Observations:
+- **Day is harder for the detector**: lower precision (0.73 vs. 0.87 clean) and a larger recall drop under corruption (0.87 → 0.54 vs. 0.93 → 0.70). Likely cause: sun-heated surfaces lower the thermal contrast between persons and background (not tested).
+- **Reliability is also harder in day** for every method (AUROC ≈ 0.08 lower, ECE higher), but **B4 beats the raw score in both subsets** (intervals exclude 0).
+- **The pooled QARL calibration gain comes from night**: night ECE QARL − B4 = −0.011 (interval excludes 0), day shows no gain (+0.005, interval includes 0). In day, QARL ranks slightly *worse* than B4 (−0.008; upper bound just below 0; descriptive, not corrected for multiple comparisons, 95 images).
+- Possible reason (hypothesis): night has ≈ 3× more detections, so the shared model mostly learns night relationships; in day, global contrast / noise also reflect scene content (heated surfaces, shadows), not only degradation. Day-only calibration is also worse for all methods (fewer correct detections than the night-dominated fit expects).
+- Day results rest on 95 images (308 persons); intervals are wide.
+
+### Next steps (updated 2026-12-09)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). **Next:** paired group bootstrap / permutation test for QARL − B4; thresholds τhigh / τlow; ECE / D-ECE; B2; E5 day/night; E7 motion blur held out. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09). **Next:** E7 motion blur held out; D-ECE. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
