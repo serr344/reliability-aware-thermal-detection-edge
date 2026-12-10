@@ -560,6 +560,20 @@ Observations:
 - D-ECE is ≈ 0.04 higher than ECE for the learned models. Part of this is a finite-sample effect: 21–32 % of detections fall in bins with fewer than 10 detections, where |accuracy − confidence| is noisy and biased upwards. Absolute D-ECE values should therefore not be over-interpreted; differences between methods on the same bins are the meaningful quantity (sparse-bin limitation, reported as required by Sec. 8).
 - As with ECE, B2 is worse than B1 under severe Gaussian noise and severe motion blur: one global temperature cannot follow the condition.
 
+### QARL+ — exploratory extension, definition fixed before running (branch `qarl-plus`)
+
+**Status: exploratory, not in the proposal.** The proposal's QARL, baselines and primary test (QARL − B4 AUROC) are unchanged. QARL+ is designed after seeing the val results, so its val numbers are optimistic; it is frozen before any test-set evaluation, which is the honest check. One run with the definition below; no feature changes after seeing its results.
+
+**Motivation (val, all conditions and seeds).** Incorrect detections by best IoU with any person box: background (< 0.1) 65 %, poorly localised (0.1–0.5) 27 %, duplicate (≥ 0.5, person already matched) 7 %. QARL labels 83 % of background and 92 % of duplicate errors unreliable, but only 44 % of poorly localised ones; **58 % of the incorrect detections QARL labels "reliable" are poorly localised.** Poor localisation dominates under motion blur (64 % of its errors) and low resolution (55 %); impulse-noise errors are mostly background (82 %). Median box size is 9.4 px for incorrect vs. 15.4 px for correct detections, so part of the poor-localisation errors reflects the strict IoU 0.5 on tiny objects (to be examined in E8, IoU 0.3). Global quality (B6, E5, E7) tells how degraded the image is, not which box is wrong.
+
+**Features** (`src/qarl_plus_features.py`, 8 per box):
+- G1 localisation agreement with the thermal blob. Window = box enlarged 2× (clipped); ring = window minus box; hot pixels > ring mean + 1.0 × ring std; blob = hot 8-connected component with most pixels inside the box. `a_iou` (blob bounding box vs. detection box), `a_offset` (blob centroid to box centre / box diagonal, capped at 2), `a_inside` (share of blob inside the box), `a_fill` (share of box covered by the blob). No hot pixel in the box → 0 / 2 / 0 / 0.
+- G2 box-level quality, read inside the box from whole-image maps: `q_blur` (Laplacian variance), `q_blur_rel` (q_blur / image Laplacian variance), `q_noise` (std of image − median 3×3), `q_edge` (mean Sobel magnitude).
+
+**Models** (`src/qarl_plus.py`), fitted exactly like the main models (same seeds, outer folds, inner tuning grid, condition-balanced weights): `qarl_g1` = QARL + G1, `qarl_g2` = QARL + G2, **`qarl_plus` = QARL + G1 + G2** (the QARL+ model; G1 / G2 models only explain where a change comes from).
+
+**Pre-specified comparisons** (val, out-of-fold, descriptive): primary = AUROC QARL+ − QARL (equal average over 16 conditions, mean over seeds, paired group bootstrap 95 % CI). Secondary = ECE QARL+ − QARL; AUROC QARL+G1 − QARL, QARL+G2 − QARL, QARL+ − B4; with thresholds as in `thresholds.py`: share of poorly localised incorrect detections labelled unreliable, and reliable precision at severe motion blur. If kept, the 8 features are timed on the Raspberry Pi in E6.
+
 ### Next steps (updated 2026-12-10)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
