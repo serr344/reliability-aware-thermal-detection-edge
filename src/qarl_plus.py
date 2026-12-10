@@ -44,7 +44,8 @@ N_BOOT, SEED = 2000, 0
 
 def error_type(df, split):
     """background (IoU < 0.1 with every person), poor_loc (0.1-0.5), duplicate (>= 0.5); correct -> ''."""
-    d = json.load(open(str(GT_JSON).format(split=split)))
+    with open(str(GT_JSON).format(split=split), encoding="utf-8") as f:
+        d = json.load(f)
     fname = {i["id"]: i["filename"] for i in d["images"]}
     gt = {}
     for a in d["annotation"]:

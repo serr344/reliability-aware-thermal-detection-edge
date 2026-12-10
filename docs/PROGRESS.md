@@ -574,6 +574,35 @@ Observations:
 
 **Pre-specified comparisons** (val, out-of-fold, descriptive): primary = AUROC QARL+ − QARL (equal average over 16 conditions, mean over seeds, paired group bootstrap 95 % CI). Secondary = ECE QARL+ − QARL; AUROC QARL+G1 − QARL, QARL+G2 − QARL, QARL+ − B4; with thresholds as in `thresholds.py`: share of poorly localised incorrect detections labelled unreliable, and reliable precision at severe motion blur. If kept, the 8 features are timed on the Raspberry Pi in E6.
 
+**Results (single run, 2026-12-10; val, out-of-fold, equal average over 16 conditions, mean (sd) over seeds):**
+
+Feature medians, incorrect vs. correct: `a_iou` 0.29 vs. 0.53, `a_offset` 0.23 vs. 0.12, `a_inside` 0.75 vs. 0.89, `a_fill` 0.22 vs. 0.49, `q_blur_rel` 11.6 vs. 7.8, `q_noise` 15.5 vs. 4.1, `q_edge` 77 vs. 106 — every feature separates the classes on its own.
+
+| Method | AUROC | ECE | Reliable precision | Reliable coverage | Incorrect captured | Poorly localised captured |
+|---|---|---|---|---|---|---|
+| B4 | 0.861 (0.012) | 0.049 (0.003) | 0.891 | 0.698 | 0.480 | 0.400 |
+| QARL | 0.863 (0.011) | 0.039 (0.003) | 0.892 | 0.716 | 0.506 | 0.425 |
+| QARL + G1 | 0.865 (0.011) | 0.043 (0.003) | 0.893 | 0.721 | 0.513 | 0.433 |
+| QARL + G2 | 0.864 (0.011) | 0.038 (0.003) | 0.892 | 0.721 | 0.510 | 0.427 |
+| **QARL+** | 0.865 (0.010) | 0.040 (0.003) | 0.893 | 0.722 | 0.514 | 0.435 |
+
+| Difference | Estimate | 95 % CI |
+|---|---|---|
+| **AUROC QARL+ − QARL (primary)** | **+0.0020** | **[−0.0006, +0.0046]** |
+| AUROC QARL+G1 − QARL | +0.0024 | [−0.0003, +0.0054] |
+| AUROC QARL+G2 − QARL | +0.0011 | [−0.0009, +0.0033] |
+| AUROC QARL+ − B4 | +0.0040 | [−0.0012, +0.0091] |
+| ECE QARL+ − QARL | +0.0009 | [−0.0026, +0.0034] |
+| ECE QARL+ − B4 | −0.0095 | [−0.0124, −0.0038] |
+
+Severe motion blur, reliable precision | poorly localised captured: QARL 0.732 | 0.229, QARL+ 0.737 | 0.244. Largest per-condition AUROC change: severe Gaussian noise 0.808 → 0.829 (QARL was below B4 there, 0.835).
+
+Observations:
+- **Null result for the primary comparison**: QARL+ adds +0.002 AUROC over QARL, interval includes 0; no calibration change. Poorly localised errors caught rise only from 42.5 % to 43.5 %.
+- **The features are informative but redundant**: each one clearly separates correct from incorrect detections on its own, yet adds almost nothing on top of MetaDetect + global + local contrast. The information they carry (box–blob agreement, box sharpness, box noise) is already largely contained in the detector's own score and candidate-box spread and in the existing ring contrast.
+- **Where the remaining errors sit:** of the poorly localised incorrect detections, 49 % have IoU 0.4–0.5 with a person, 29 % 0.3–0.4, 16 % 0.2–0.3 and 6 % 0.1–0.2. Half of them lie just below the matching threshold. Hypothesis: on ≈ 9 px boxes, IoU just below vs. above 0.5 is a 1–2 px shift that image evidence cannot resolve, so these labels are close to arbitrary and cap the achievable AUROC; this is a limit of the IoU 0.5 label on tiny objects rather than missing features. To be tested with E8 (matching IoU 0.3). For SAR, a box at IoU 0.45 on a person still leads the team to the person.
+- Together with E3 (global quality → calibration only) this closes the feature-side question on val: neither image-level nor box-level quality improves ranking beyond MetaDetect.
+
 ### Next steps (updated 2026-12-10)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
