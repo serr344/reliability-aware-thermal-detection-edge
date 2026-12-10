@@ -20,6 +20,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val) | `src/stats.py`, `src/thresholds.py` |
 | E5 day / night | ✅ done (val) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
 | E7 motion blur held out | ✅ done (val) | `src/e7_motion_blur.py`, `runs/reliability/e7/` |
+| D-ECE (detection-conditioned calibration) | ✅ done (val) | `src/dece.py`, `runs/reliability/dece_val.csv` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -40,6 +41,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/stats.py` | Paired group bootstrap / permutation test, ECE |
 | `src/thresholds.py` | τhigh / τlow selection and three-level label metrics |
 | `src/daynight.py` | E5: detection and reliability metrics per day / night subset (no refit) |
+| `src/dece.py` | D-ECE: calibration error binned by probability, box location and box scale |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
@@ -52,6 +54,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **YOLOv8 adaptation of MetaDetect (Revision Note 7):** YOLOv8 has no separate objectness score and we use a single class, so MetaDetect's objectness and class-probability channels collapse into one person score; only score, box geometry and candidate-group statistics are used. Dropout-based features are not applicable (non-dropout detector).
 - **Our implementation choices in reliability fitting:** condition-balanced sample weights and tuning by the equal average of per-condition AUROC; grid depth 2/3/4, lr 0.02/0.05/0.1, min leaf 20/50, 400 iterations; 3 inner folds; ECE with 15 equal-width bins. The proposal fixes which settings are tuned, not their values.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
+- **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins.
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
 ---
@@ -531,10 +534,36 @@ Observations:
 - **Thresholds become too permissive on unseen blur**: reliable coverage rises (0.78 → 0.84–0.85) while reliable precision drops slightly (0.854 → 0.841). The share of incorrect detections caught stays about the same (0.31–0.35). B1 / B2 still catch almost no incorrect detections (≈ 2 %); their e7 vs. main difference comes only from thresholds chosen without motion blur.
 - Severe motion blur stays the hardest condition for every method (reliable precision ≈ 0.72, seen or unseen).
 
+### D-ECE (`src/dece.py`, Sec. 8)
+
+**Why.** ECE groups detections by predicted probability only, so a model can look well calibrated on average while being systematically over- or under-confident for, e.g., small boxes or boxes near the border. D-ECE (Küppers et al., 2020) also bins by box location and scale. Relevant here because persons in HIT-UAV are small and appear anywhere in the frame.
+
+**Setup.** Fixed bins shared by all methods: p 5 equal-width × centre-x 3 × centre-y 3 × scale (√area) 3, scale edges = tertiles of all val detections (12.1 / 16.8 px) → 135 bins. D-ECE = Σ_b (n_b / N) |accuracy_b − mean p_b|, per seed and condition, equal average over the 16 conditions, then mean over seeds. Paired group bootstrap (2,000 resamples of the 288 original images with detections), descriptive.
+
+| | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|
+| D-ECE, mean ± sd over seeds | 0.234 ± 0.012 | 0.163 ± 0.020 | 0.093 ± 0.008 | 0.138 ± 0.006 | 0.083 ± 0.004 | 0.083 ± 0.005 |
+| ECE (2026-12-08), for reference | 0.200 | 0.121 | 0.049 | 0.059 | 0.039 | 0.039 |
+| Share of detections in sparse bins (< 10) | 0.21 | 0.32 | 0.26 | 0.14 | 0.26 | 0.26 |
+
+| Difference | D-ECE | 95 % CI |
+|---|---|---|
+| **QARL − B4** | **−0.0103** | **[−0.0121, −0.0062]** |
+| MetaDetect + global − B4 | −0.0100 | [−0.0110, −0.0060] |
+| B4 − B2 | −0.0696 | [−0.0742, −0.0562] |
+| B2 − B1 | −0.0711 | [−0.0753, −0.0586] |
+
+Per condition (mean over seeds), selected: severe Gaussian noise B1 0.315 / B2 0.344 / B4 0.211 / QARL 0.184; severe low contrast 0.323 / 0.269 / 0.124 / 0.073; severe motion blur 0.144 / 0.188 / 0.152 / 0.137.
+
+Observations:
+- **Same ordering as ECE**: B1 > B2 > B6 > B4 > MetaDetect + global ≈ QARL. The QARL calibration gain over B4 (−0.010) holds when location and box scale are also taken into account (interval excludes 0), so it is not an average that hides worse calibration for some box sizes or positions.
+- D-ECE is ≈ 0.04 higher than ECE for the learned models. Part of this is a finite-sample effect: 21–32 % of detections fall in bins with fewer than 10 detections, where |accuracy − confidence| is noisy and biased upwards. Absolute D-ECE values should therefore not be over-interpreted; differences between methods on the same bins are the meaningful quantity (sparse-bin limitation, reported as required by Sec. 8).
+- As with ECE, B2 is worse than B1 under severe Gaussian noise and severe motion blur: one global temperature cannot follow the condition.
+
 ### Next steps (updated 2026-12-10)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). **Next:** D-ECE; Raspberry Pi smoke test. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). **Next:** Raspberry Pi smoke test. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
