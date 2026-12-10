@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-09)
+## Status at a glance (as of 2026-12-10)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -19,7 +19,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | QARL features (quality + local contrast), B6, QARL | ✅ first results (val) | `src/quality.py`, `src/reliability.py` |
 | Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val) | `src/stats.py`, `src/thresholds.py` |
 | E5 day / night | ✅ done (val) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
-| E7 motion blur held out | ⏳ next | — |
+| E7 motion blur held out | ✅ done (val) | `src/e7_motion_blur.py`, `runs/reliability/e7/` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
 
@@ -40,6 +40,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/stats.py` | Paired group bootstrap / permutation test, ECE |
 | `src/thresholds.py` | τhigh / τlow selection and three-level label metrics |
 | `src/daynight.py` | E5: detection and reliability metrics per day / night subset (no refit) |
+| `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
 ### Deviations from the proposal and open assumptions
@@ -477,10 +478,63 @@ Observations:
 - Possible reason (hypothesis): night has ≈ 3× more detections, so the shared model mostly learns night relationships; in day, global contrast / noise also reflect scene content (heated surfaces, shadows), not only degradation. Day-only calibration is also worse for all methods (fewer correct detections than the night-dominated fit expects).
 - Day results rest on 95 images (308 persons); intervals are wide.
 
-### Next steps (updated 2026-12-09)
+## 2026-12-10 (Thu) — E7 motion blur held out (`src/e7_motion_blur.py`)
+
+**Why.** The main reliability models see all five corruptions in training. In a real mission the drone can meet a degradation that was never in the training data. E7 asks whether the reliability layer still works on an unseen degradation. Motion blur is the held-out corruption (Sec. 9), as it is the most realistic one for a moving, vibrating UAV.
+
+**Protocol** (identical to the main models except for the training data):
+- Same detector seeds and the same outer 5-fold map grouped by original image, so E7 and the main models are compared on exactly the same detections (paired).
+- For outer fold k, each learned model is tuned (inner grouped 3-fold CV, same grid) and fitted only on the other four folds' detections from the **13 conditions without motion blur** (clean + 4 corruptions × 3 levels). B2's temperature is fitted on the same data (T = 0.40–0.46, as in the main fit).
+- The fold-k model then predicts all of fold k's detections, including its motion-blur copies.
+- τhigh / τlow for fold k are chosen on the other folds' out-of-fold predictions of the 13 seen conditions only.
+- No motion-blur image influences any model, hyperparameter, temperature or threshold.
+- Methods: B1, B2, B4, MetaDetect + global, QARL (B6 left out: weak on its own, AUROC 0.56).
+- Evaluation on the 3 motion-blur conditions only, equal average over mild / moderate / severe, mean over seeds. "main" = the main models (motion blur seen), same detections, for reference. Paired group bootstrap (2,000 resamples of the 205 original images that have motion-blur detections), descriptive.
+
+Motion blur, equal average over the 3 levels, mean over seeds:
+
+| Method | Setting | AUROC | ECE | Reliable precision | Reliable coverage | Incorrect within unreliable | Share of incorrect labelled unreliable |
+|---|---|---|---|---|---|---|---|
+| B1 | e7 | 0.781 | 0.162 | 0.852 | 0.761 | 0.754 | 0.019 |
+| B1 | main | 0.781 | 0.162 | 0.856 | 0.739 | 0.556 | 0.002 |
+| B2 | e7 | 0.780 | 0.114 | 0.852 | 0.760 | 0.784 | 0.018 |
+| B2 | main | 0.780 | 0.114 | 0.856 | 0.739 | 0.648 | 0.005 |
+| B4 | e7 | 0.796 | 0.065 | 0.841 | 0.843 | 0.660 | 0.311 |
+| B4 | main | 0.800 | 0.055 | 0.854 | 0.785 | 0.685 | 0.320 |
+| MetaDetect + global | e7 | 0.797 | 0.067 | 0.842 | 0.850 | 0.651 | 0.344 |
+| MetaDetect + global | main | 0.800 | 0.057 | 0.854 | 0.786 | 0.635 | 0.337 |
+| QARL | e7 | 0.796 | 0.068 | 0.841 | 0.849 | 0.653 | 0.354 |
+| QARL | main | 0.801 | 0.051 | 0.854 | 0.783 | 0.637 | 0.347 |
+
+Per level, E7 (B1 / B4 / QARL):
+
+| Level | AUROC | ECE | Reliable precision |
+|---|---|---|---|
+| mild | 0.887 / 0.876 / 0.878 | 0.200 / 0.029 / 0.030 | 0.932 / 0.914 / 0.916 |
+| moderate | 0.791 / 0.823 / 0.821 | 0.201 / 0.029 / 0.033 | 0.895 / 0.884 / 0.886 |
+| severe | 0.663 / 0.688 / 0.690 | 0.086 / 0.137 / 0.141 | 0.728 / 0.724 / 0.721 |
+
+For comparison, main-model ECE at severe motion blur (2026-12-08): B4 0.105, QARL 0.100.
+
+Paired group bootstrap, motion blur only, 95 % CI:
+
+| Difference | AUROC | ECE (negative = better) |
+|---|---|---|
+| QARL_e7 − B4_e7 | +0.0008 [−0.0033, +0.0045] | +0.0030 [−0.0036, +0.0079] |
+| B4_e7 − B4_main (cost of not seeing motion blur) | −0.0047 [−0.0103, +0.0008] | +0.0103 [+0.0022, +0.0153] |
+| QARL_e7 − QARL_main | −0.0050 [−0.0120, +0.0018] | +0.0167 [+0.0049, +0.0214] |
+
+Observations:
+- **Ranking transfers to the unseen degradation.** Not seeing motion blur costs only ≈ 0.005 AUROC for B4 and QARL (intervals include 0), and the learned models stay above the raw score (0.796 vs. 0.781; descriptive, no interval). The gain over B1 is at moderate and severe blur (+0.03); at mild blur the raw score ranks best (0.887 vs. 0.876–0.878), as on clean images.
+- **Calibration does not transfer as well.** ECE gets worse for both B4 (+0.010) and QARL (+0.017), intervals exclude 0. The loss sits at severe blur (B4 0.105 → 0.137, QARL 0.100 → 0.141); mild and moderate stay at ≈ 0.03.
+- **QARL's calibration advantage over B4 disappears on unseen blur** (+0.003, interval includes 0; main models: QARL better than B4 overall). Hypothesis: the global quality features help calibration by mapping image quality to error rates seen in training. For a degradation never seen, the mapping from blur/noise/contrast values to error rate is not learned, so the extra features do not help. Consistent with E5, where the QARL calibration gain was also limited to night.
+- **Thresholds become too permissive on unseen blur**: reliable coverage rises (0.78 → 0.84–0.85) while reliable precision drops slightly (0.854 → 0.841). The share of incorrect detections caught stays about the same (0.31–0.35). B1 / B2 still catch almost no incorrect detections (≈ 2 %); their e7 vs. main difference comes only from thresholds chosen without motion blur.
+- Severe motion blur stays the hardest condition for every method (reliable precision ≈ 0.72, seen or unseen).
+
+### Next steps (updated 2026-12-10)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09). **Next:** E7 motion blur held out; D-ECE. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). **Next:** D-ECE; Raspberry Pi smoke test. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
