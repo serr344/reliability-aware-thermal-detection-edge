@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-10)
+## Status at a glance (as of 2026-12-12)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -22,7 +22,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | E7 motion blur held out | ✅ done (val) | `src/e7_motion_blur.py`, `runs/reliability/e7/` |
 | D-ECE (detection-conditioned calibration) | ✅ done (val) | `src/dece.py`, `runs/reliability/dece_val.csv` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
-| INT8 export + Raspberry Pi 5 (Sec. 6.6, E4, E6) | ⏳ | — |
+| INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
+| E4 FP32 vs. INT8 reliability, E6 edge efficiency | ⏳ | — |
 
 ### Code map
 | File | Purpose |
@@ -42,6 +43,9 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/thresholds.py` | τhigh / τlow selection and three-level label metrics |
 | `src/daynight.py` | E5: detection and reliability metrics per day / night subset (no refit) |
 | `src/dece.py` | D-ECE: calibration error binned by probability, box location and box scale |
+| `src/export_edge.py` | Laptop: NMS-free ONNX export (FP32), static INT8 quantisation (ONNX Runtime), checks, Pi bundle |
+| `src/edge_infer.py` | PyTorch-free inference (ONNX Runtime + NumPy + OpenCV): letterbox, raw candidates, greedy NMS with candidate groups |
+| `src/pi_smoke.py` | Pi: runs FP32 / INT8 on the bundle images, compares with the laptop and with each other, rough timing |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
@@ -55,6 +59,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **Our implementation choices in reliability fitting:** condition-balanced sample weights and tuning by the equal average of per-condition AUROC; grid depth 2/3/4, lr 0.02/0.05/0.1, min leaf 20/50, 400 iterations; 3 inner folds; ECE with 15 equal-width bins. The proposal fixes which settings are tuned, not their values.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
 - **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins.
+- **Edge runtime and INT8 scheme (our choice):** ONNX Runtime (CPU) for both FP32 and INT8 (same backend, Sec. 6.6). Static INT8, QDQ format, per-channel int8 weights, uint8 activations, MinMax calibration on 200 random training images (seed 0). All learned convolutions are INT8; the detection head's fixed decoding stays FP32 (DFL convolution with fixed weights 0..15, box decoding, final concat of pixel boxes with [0, 1] scores).
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
 ---
@@ -603,10 +608,32 @@ Observations:
 - **Where the remaining errors sit:** of the poorly localised incorrect detections, 49 % have IoU 0.4–0.5 with a person, 29 % 0.3–0.4, 16 % 0.2–0.3 and 6 % 0.1–0.2. Half of them lie just below the matching threshold. Hypothesis: on ≈ 9 px boxes, IoU just below vs. above 0.5 is a 1–2 px shift that image evidence cannot resolve, so these labels are close to arbitrary and cap the achievable AUROC; this is a limit of the IoU 0.5 label on tiny objects rather than missing features. To be tested with E8 (matching IoU 0.3). For SAR, a box at IoU 0.45 on a person still leads the team to the person.
 - Together with E3 (global quality → calibration only) this closes the feature-side question on val: neither image-level nor box-level quality improves ranking beyond MetaDetect.
 
-### Next steps (updated 2026-12-10)
+## 2026-12-12 (Sat) — Raspberry Pi smoke test (Sec. 6.3, 6.6)
+
+**Why.** Before the full edge measurements (E4, E6), check that (1) the detector can be exported without built-in NMS, (2) FP32 and INT8 run on the Raspberry Pi 5 with the same pipeline as on the laptop, and (3) the outputs agree.
+
+**Pipeline.**
+- `src/export_edge.py` (laptop): Ultralytics export to ONNX, opset 17, static input 1×3×640×800 (the letterboxed 640×512 image), output = all 10,500 raw candidates [1, 5, N], no NMS. INT8 by ONNX Runtime static quantisation (see Deviations); 200 calibration images from the **training** split (never val / test, Sec. 6.6). Model size FP32 12.8 MB → INT8 3.7 MB.
+- `src/edge_infer.py`: the same letterbox, coordinate mapping and greedy NMS (conf 0.25, IoU 0.70, candidate groups recorded) as `src/detections.py`, re-implemented with NumPy so the Pi needs no PyTorch (only onnxruntime, numpy, opencv-python-headless).
+- `src/pi_smoke.py` (Pi): 20 val images (clean, random, seed 0), 5 warm-up runs, 4 threads.
+
+**Quantisation choice found in a cloud test** (12 calibration images, 10 images): quantising the DFL convolution too left only 40 % of INT8 kept boxes at IoU ≥ 0.9 with FP32; keeping DFL + decoding in FP32 gave 83 % (97 % at IoU ≥ 0.5). The DFL conv has fixed weights that turn the predicted box distribution into a distance, so 8-bit rounding shifts every box.
+
+**Results** (seed 42; Pi 5, aarch64, Python 3.13.5, onnxruntime 1.32.0, OpenCV 5.1.0):
+- **PyTorch vs. FP32 ONNX (laptop)**: identical kept boxes, raw score difference ≈ 1e-6 → the export and the NumPy pipeline are correct.
+- **FP32, Pi vs. laptop**: 65 / 65 kept boxes paired (100 %), max score difference 0.023 (likely small pixel differences of the OpenCV resize between ARM and x86; to be checked in E6).
+- **INT8, Pi vs. laptop**: only 81 % paired, max score difference 0.18. Expected: the same INT8 model uses different integer kernels on ARM and x86, so **INT8 results must be produced on the Pi itself**; the laptop INT8 run is not a valid reference.
+- **INT8 vs. FP32, both on the Pi**: 65 vs. 67 kept boxes; paired 83.1 % at IoU ≥ 0.9 and 96.9 % at IoU ≥ 0.5; mean |score difference| 0.041 (max 0.131).
+- **Rough timing** (median of 20 images, detector incl. letterbox; NMS 0.2 ms): FP32 ≈ 225 ms (≈ 4.4 FPS), INT8 ≈ 117 ms (≈ 8.5 FPS) → **≈ 1.9× faster**. Not the E6 measurement (no temperature / memory logging, few images).
+
+Consequences for E4 / E6:
+- INT8 detections (and their MetaDetect / QARL features) for E4 are generated on the Pi: val 290 images × 16 conditions × 3 seeds ≈ 14k images, ≈ 30 min per seed at ≈ 120 ms.
+- INT8 changes scores by ≈ 0.04 on average and shifts some small boxes, so the reliability models and thresholds are refitted for INT8, as the proposal requires (Sec. 6.6).
+
+### Next steps (updated 2026-12-12)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). **Next:** Raspberry Pi smoke test. Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). **Next:** B5 ensemble; INT8 detections + features on the Pi (E4); Pi full timing (E6). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
