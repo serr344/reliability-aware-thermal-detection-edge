@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from paths import PRECISIONS, run_dirs
 
 OUT = Path("runs/reliability")
 TARGET_HIGH, TARGET_LOW = 0.90, 0.80
@@ -54,7 +55,11 @@ def choose(p, y, w):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
+    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
     a = ap.parse_args()
+    global OUT
+    OUT = run_dirs(a.precision)["reliability"]
 
     df = pd.read_csv(OUT / f"oof_{a.split}.csv")
     methods = [m for m in METHODS if m in df.columns]

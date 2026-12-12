@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from paths import PRECISIONS, run_dirs
 
 TABLES = Path("runs/tables")
 OUT = Path("runs/features")
@@ -68,7 +69,12 @@ def features_for_table(df):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
+    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
     a = ap.parse_args()
+    global TABLES, OUT
+    TABLES = run_dirs(a.precision)["tables"]
+    OUT = run_dirs(a.precision)["features"]
 
     files = sorted(glob.glob(str(TABLES / f"det_{a.split}_*_s*.csv")))
     rows = []

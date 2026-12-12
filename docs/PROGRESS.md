@@ -24,7 +24,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
 | E4: INT8 detections on the Pi (val, 16 conditions × 3 seeds) | ✅ done | `src/pi_detect.py`, `runs/int8/pi_out/` |
-| E4: INT8 labelling, features, reliability, comparison with FP32 | ⏳ next | — |
+| E4: INT8 labelling, features, reliability, comparison with FP32 | ✅ done (val) | `src/label_edge.py`, `--precision int8`, `src/e4_compare.py`, `runs/int8/` |
 | E6 edge efficiency | ⏳ | — |
 
 ### Code map
@@ -50,6 +50,9 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/pi_smoke.py` | Pi: runs FP32 / INT8 on the bundle images, compares with the laptop and with each other, rough timing |
 | `src/pack_val_images.py` | Packs the val images (clean + 15 conditions) into one tar for the Pi |
 | `src/pi_detect.py` | Pi: INT8 detector + greedy NMS on val, 16 conditions × 3 seeds, resumable (E4) |
+| `src/label_edge.py` | E4: labels the Pi INT8 detections with the FP32 matching code → `runs/int8/tables/`; FP32 vs. INT8 P/R |
+| `src/paths.py` | Output folders per precision (`fp32` → `runs/…`, `int8` → `runs/int8/…`); used by `--precision` in features, quality, reliability, stats, thresholds, dece |
+| `src/e4_compare.py` | E4: FP32 vs. INT8 AUROC / ECE per method, gap changes with a shared-weight image bootstrap, score discretisation |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
@@ -62,7 +65,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **YOLOv8 adaptation of MetaDetect (Revision Note 7):** YOLOv8 has no separate objectness score and we use a single class, so MetaDetect's objectness and class-probability channels collapse into one person score; only score, box geometry and candidate-group statistics are used. Dropout-based features are not applicable (non-dropout detector).
 - **Our implementation choices in reliability fitting:** condition-balanced sample weights and tuning by the equal average of per-condition AUROC; grid depth 2/3/4, lr 0.02/0.05/0.1, min leaf 20/50, 400 iterations; 3 inner folds; ECE with 15 equal-width bins. The proposal fixes which settings are tuned, not their values.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
-- **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins.
+- **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins. For INT8 (E4) the edges are the tertiles of the INT8 detections (11.9 / 16.4 px); the small difference is ignored.
 - **Edge runtime and INT8 scheme (our choice):** ONNX Runtime (CPU) for both FP32 and INT8 (same backend, Sec. 6.6). Static INT8, QDQ format, per-channel int8 weights, uint8 activations, MinMax calibration on 200 random training images (seed 0). All learned convolutions are INT8; the detection head's fixed decoding stays FP32 (DFL convolution with fixed weights 0..15, box decoding, final concat of pixel boxes with [0, 1] scores).
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
@@ -645,10 +648,62 @@ Consequences for E4 / E6:
 - **INT8 scores are discretised**: within one condition ≈ 1,300 detections share only ≈ 26 distinct score values (FP32: ≈ 98 % distinct). Cause: the output of the last class convolution is also quantised to 8 bits, so the logit takes one of 256 levels, of which ≈ 26 lie above the 0.25 threshold. Expected consequence: many ties for the raw score (B1); the learned models use many features and should be less affected.
 - **Decision (2026-12-12): keep this INT8 scheme.** It was fixed before running (all learned convolutions INT8) and represents a full-INT8 detector; changing it after seeing a property of its output would be a post-hoc choice. Reported as a limitation: keeping the class convolutions in FP32 would give continuous scores (not tested).
 
+### E4 — INT8 reliability chain and comparison with FP32 (`src/label_edge.py`, `--precision int8`, `src/e4_compare.py`)
+
+**Why.** Sec. 6.6 asks whether the reliability layer still works when the detector runs quantised on the edge device. INT8 changes scores (≈ 0.04 on average), shifts some small boxes and discretises the score, so the INT8 detections are labelled and the whole chain (features, quality, reliability fitting with the same grouped nested CV, statistics, thresholds, D-ECE) is refitted on them, as Sec. 6.6 requires. Outputs go to `runs/int8/`; FP32 results are untouched.
+
+**Labelling** (`src/label_edge.py`): the Pi CSVs are matched with the same `match.py` (IoU ≥ 0.5, DontCare rule). Check: re-labelling FP32 tables with this script gives identical labels. 57,651 INT8 detections (correct 37,659, incorrect 19,992).
+
+Detection at the operating point (conf 0.25, IoU 0.5), mean over seeds:
+
+| | Precision FP32 → INT8 | Recall FP32 → INT8 |
+|---|---|---|
+| Clean | 0.828 → 0.810 | 0.913 → 0.914 |
+| 15 corrupted (mean) | 0.727 → 0.707 | 0.660 → 0.656 |
+
+INT8 keeps recall and loses ≈ 2 points of precision (more false positives: clean 221 → 250 incorrect per seed). The largest change is under moderate / severe Gaussian noise (precision 0.640 → 0.578, 0.633 → 0.538). Seed 2026 is much weaker under severe Gaussian noise (39 INT8 detections vs. 216 / 380 for the other seeds).
+
+**Reliability on INT8** (val, out-of-fold, equal average over 16 conditions, mean over seeds):
+
+| | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|
+| AUROC INT8 | 0.824 | 0.824 | 0.864 | 0.579 | 0.866 | 0.867 |
+| AUROC FP32 (for reference) | 0.829 | 0.828 | 0.861 | 0.563 | 0.862 | 0.863 |
+| ECE INT8 | 0.196 | 0.117 | 0.048 | 0.061 | 0.039 | 0.038 |
+| D-ECE INT8 | 0.230 | 0.162 | 0.089 | 0.139 | 0.082 | 0.082 |
+
+INT8 differences (paired group bootstrap, 2,000 resamples of 289 images): QARL − B4 AUROC +0.0039 [+0.0012, +0.0069], permutation p = 0.021; B4 − B1 +0.039 [+0.030, +0.048]; ECE QARL − B4 −0.0095 [−0.0107, −0.0050]; D-ECE QARL − B4 −0.0064 [−0.0080, −0.0034].
+
+Thresholds (INT8, equal average, mean over seeds): reliable precision / coverage / incorrect captured — B1 0.862 / 0.651 / 0.160, B4 0.892 / 0.681 / 0.540, QARL 0.894 / 0.695 / 0.548 (FP32: B1 0.876 / 0.652 / 0.005, B4 0.891 / 0.698 / 0.480, QARL 0.892 / 0.716 / 0.506).
+
+**FP32 vs. INT8** (`src/e4_compare.py`; one image weight vector is applied to both precisions in each of 2,000 bootstrap resamples, so the image pairing is kept; descriptive):
+
+| Quantity (AUROC) | FP32 | INT8 | INT8 − FP32 | 95 % CI |
+|---|---|---|---|---|
+| B1 | 0.8288 | 0.8243 | −0.0045 | [−0.0107, +0.0018] |
+| B4 | 0.8609 | 0.8635 | +0.0026 | [−0.0039, +0.0086] |
+| QARL | 0.8630 | 0.8674 | +0.0045 | [−0.0017, +0.0103] |
+| **gap B4 − B1** | +0.0321 | +0.0392 | **+0.0071** | **[+0.0018, +0.0125]** |
+| **gap QARL − B1** | +0.0341 | +0.0431 | **+0.0090** | **[+0.0031, +0.0145]** |
+| gap QARL − B4 | +0.0020 | +0.0039 | +0.0019 | [−0.0016, +0.0056] |
+
+ECE: no method changes detectably (all intervals include 0 except B2, −0.005); no gap change.
+
+Score discretisation (per seed and condition, mean): B1 1,144 distinct values in FP32 vs. **25 in INT8; 99.7 % of INT8 detections share their score with another detection** (FP32 3 %). QARL: 1,184 distinct values in INT8, 1.6 % tied.
+
+AUROC change INT8 − FP32 per condition (mean over seeds), B1 / B4 / QARL: clean −0.023 / −0.009 / −0.011; mild conditions −0.015 to −0.021 for B1 and −0.013 to +0.002 for the learned models; severe Gaussian noise +0.047 / +0.033 / +0.065; severe motion blur +0.016 / +0.025 / +0.024.
+
+Observations:
+- **INT8 does not measurably degrade any reliability method** (AUROC and ECE intervals of INT8 − FP32 include 0), while the detector runs ≈ 1.9× faster on the Pi (smoke test).
+- **The advantage of the learned layers over the raw score grows on INT8** (QARL − B1 +0.034 → +0.043, change +0.009, interval excludes 0; B4 − B1 the same). Mechanism: the INT8 raw score collapses to ≈ 25 values, so B1 cannot order the many tied detections; the learned models break the ties with box geometry, candidate-group and quality features (≈ 1,180 distinct values). Same effect in the thresholds: with ties at the lowest levels B1 now places some detections below τlow (incorrect captured 0.005 → 0.160), but still far below B4 / QARL (≈ 0.54).
+- **No QARL-specific benefit**: the QARL − B4 gap does not change detectably (+0.002, interval includes 0). The INT8 QARL − B4 interval excluding 0 (p = 0.021) is therefore not a different finding from FP32 (+0.002, p = 0.41); the two are statistically indistinguishable. Val only and not the pre-registered primary test (FP32, test split).
+- QARL's calibration advantage over B4 is kept on INT8 (ECE and D-ECE intervals exclude 0).
+- **Limitation — different detection sets**: FP32 and INT8 are compared on the same images, not the same boxes. The per-condition pattern (small losses on clean / mild, gains on severe conditions for every method) most likely reflects that INT8 keeps different, partly easier-to-separate detections under severe degradation (e.g. many more false positives under impulse noise, few detections under severe Gaussian noise), not a real improvement in ranking. Hence only the summary metrics are compared.
+
 ### Next steps (updated 2026-12-12)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). **Next:** E4 labelling + INT8 reliability chain + FP32 comparison; Pi full timing (E6); B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). **Next:** Pi full timing (E6); B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3

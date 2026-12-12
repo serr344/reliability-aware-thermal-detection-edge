@@ -39,6 +39,7 @@ import pandas as pd
 from scipy.optimize import minimize_scalar
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
+from paths import PRECISIONS, run_dirs
 
 FEATURES = Path("runs/features")
 OUT = Path("runs/reliability")
@@ -132,7 +133,12 @@ def main():
     ap.add_argument("--split", default="val")
     ap.add_argument("--methods", nargs="+", default=LEARNED, choices=LEARNED)
     ap.add_argument("--overwrite", action="store_true", help="refit methods even if their oof file exists")
+    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
     a = ap.parse_args()
+    global FEATURES, OUT
+    FEATURES = run_dirs(a.precision)["features"]
+    OUT = run_dirs(a.precision)["reliability"]
 
     meta = pd.read_csv(FEATURES / f"meta_{a.split}.csv")
     meta_feats = [c for c in meta.columns if c not in KEYS]

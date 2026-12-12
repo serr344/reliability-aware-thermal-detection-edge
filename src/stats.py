@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from paths import PRECISIONS, run_dirs
 
 OUT = Path("runs/reliability")
 N_BOOT, N_PERM, SEED = 2000, 10000, 0
@@ -55,7 +56,11 @@ def main():
     ap.add_argument("--split", default="val")
     ap.add_argument("--n-boot", type=int, default=N_BOOT)
     ap.add_argument("--n-perm", type=int, default=N_PERM)
+    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
     a = ap.parse_args()
+    global OUT
+    OUT = run_dirs(a.precision)["reliability"]
 
     df = pd.read_csv(OUT / f"oof_{a.split}.csv")
     methods = [m for m in ["b1", "b2", "b4", "b6", "meta_global", "qarl"] if m in df.columns]

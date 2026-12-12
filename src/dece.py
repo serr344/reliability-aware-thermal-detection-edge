@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from paths import PRECISIONS, run_dirs
 
 OUT = Path("runs/reliability")
 FEATURES = Path("runs/features")
@@ -62,7 +63,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
     ap.add_argument("--n-boot", type=int, default=N_BOOT)
+    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
     a = ap.parse_args()
+    global OUT, FEATURES
+    OUT = run_dirs(a.precision)["reliability"]
+    FEATURES = run_dirs(a.precision)["features"]
 
     df = pd.read_csv(OUT / f"oof_{a.split}.csv")
     meta = pd.read_csv(FEATURES / f"meta_{a.split}.csv", usecols=KEYS + ["k_x1", "k_y1", "k_x2", "k_y2", "k_area"])
