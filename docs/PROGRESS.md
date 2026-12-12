@@ -23,7 +23,9 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | D-ECE (detection-conditioned calibration) | ✅ done (val) | `src/dece.py`, `runs/reliability/dece_val.csv` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
-| E4 FP32 vs. INT8 reliability, E6 edge efficiency | ⏳ | — |
+| E4: INT8 detections on the Pi (val, 16 conditions × 3 seeds) | ✅ done | `src/pi_detect.py`, `runs/int8/pi_out/` |
+| E4: INT8 labelling, features, reliability, comparison with FP32 | ⏳ next | — |
+| E6 edge efficiency | ⏳ | — |
 
 ### Code map
 | File | Purpose |
@@ -46,6 +48,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/export_edge.py` | Laptop: NMS-free ONNX export (FP32), static INT8 quantisation (ONNX Runtime), checks, Pi bundle |
 | `src/edge_infer.py` | PyTorch-free inference (ONNX Runtime + NumPy + OpenCV): letterbox, raw candidates, greedy NMS with candidate groups |
 | `src/pi_smoke.py` | Pi: runs FP32 / INT8 on the bundle images, compares with the laptop and with each other, rough timing |
+| `src/pack_val_images.py` | Packs the val images (clean + 15 conditions) into one tar for the Pi |
+| `src/pi_detect.py` | Pi: INT8 detector + greedy NMS on val, 16 conditions × 3 seeds, resumable (E4) |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
 
@@ -630,10 +634,21 @@ Consequences for E4 / E6:
 - INT8 detections (and their MetaDetect / QARL features) for E4 are generated on the Pi: val 290 images × 16 conditions × 3 seeds ≈ 14k images, ≈ 30 min per seed at ≈ 120 ms.
 - INT8 changes scores by ≈ 0.04 on average and shifts some small boxes, so the reliability models and thresholds are refitted for INT8, as the proposal requires (Sec. 6.6).
 
+### E4 — INT8 detections generated on the Pi (`src/pi_detect.py`)
+
+**Why on the Pi.** The smoke test showed that the same INT8 model gives different outputs on ARM and x86, so INT8 detections for E4 are produced on the Pi itself. Only detector + greedy NMS run there; matching, features and reliability fitting are done on the laptop with the FP32 code.
+
+**Run.** INT8 models for seeds 42 / 123 / 2026 (`export_edge.py --seeds 42 123 2026`, 200 training calibration images each). Val images packed with `src/pack_val_images.py` (4,640 images, 0.71 GB) and copied over the local network. On the Pi: 290 images × 16 conditions × 3 seeds = 13,920 images in **29 min** (≈ 36 s per condition, ≈ 125 ms per image incl. PNG reading), 4 threads, run in the background (`nohup`). Output: 48 files `raw_val_<condition>_s<seed>.csv` (same columns as the FP32 tables, without label), copied to `runs/int8/pi_out/`. Checked: all 48 files, no missing values.
+
+**First observations (before labelling):**
+- INT8 keeps 57,761 detections vs. 56,226 for FP32 (+2.7 %); largest increase under moderate Gaussian noise (+10–22 %).
+- **INT8 scores are discretised**: within one condition ≈ 1,300 detections share only ≈ 26 distinct score values (FP32: ≈ 98 % distinct). Cause: the output of the last class convolution is also quantised to 8 bits, so the logit takes one of 256 levels, of which ≈ 26 lie above the 0.25 threshold. Expected consequence: many ties for the raw score (B1); the learned models use many features and should be less affected.
+- **Decision (2026-12-12): keep this INT8 scheme.** It was fixed before running (all learned convolutions INT8) and represents a full-INT8 detector; changing it after seeing a property of its output would be a post-hoc choice. Reported as a limitation: keeping the class convolutions in FP32 would give continuous scores (not tested).
+
 ### Next steps (updated 2026-12-12)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). **Next:** B5 ensemble; INT8 detections + features on the Pi (E4); Pi full timing (E6). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). **Next:** E4 labelling + INT8 reliability chain + FP32 comparison; Pi full timing (E6); B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
