@@ -15,6 +15,7 @@ Usage:
   py src/match.py --condition gaussian_noise/severe --seed 123
   py src/match.py --all                             # 16 conditions x 3 seeds + summary table
   py src/match.py --all --overwrite                 # rebuild all tables
+  py src/match.py --all --conf 0.01 --run e8_conf001   # E8: detections at confidence 0.01
 """
 import argparse
 import csv
@@ -27,6 +28,7 @@ from torchvision.ops import box_iou
 from ultralytics import YOLO
 
 from detections import NMS_IOU, greedy_nms, raw_candidates
+from paths import PRECISIONS, run_dirs
 
 RAW = Path("data/raw/hit-uav/normal_json")
 CLEAN = Path("data/processed/hit-uav-person/images")
@@ -67,8 +69,9 @@ def ioa(det, regions):
     return inter / area.clamp(min=1e-9)
 
 
-def match(kept, persons, dontcare):
+def match(kept, persons, dontcare, match_iou=None):
     """kept is sorted by score (highest first). Returns labels, matched IoUs, number of missed persons."""
+    thr = MATCH_IOU if match_iou is None else match_iou
     labels, ious = [], []
     used = torch.zeros(len(persons), dtype=torch.bool)
     for k in kept:
@@ -76,11 +79,11 @@ def match(kept, persons, dontcare):
         iou = box_iou(det[None], persons)[0] if len(persons) else torch.zeros(0)
         free = iou.clone()
         free[used] = -1                                  # already matched persons cannot be reused
-        if len(persons) and free.max() >= MATCH_IOU:
+        if len(persons) and free.max() >= thr:
             j = int(free.argmax())
             used[j] = True
             labels.append(1); ious.append(float(iou[j]))
-        elif len(persons) and iou.max() >= MATCH_IOU:   # only overlaps an already matched person
+        elif len(persons) and iou.max() >= thr:   # only overlaps an already matched person
             labels.append(0); ious.append(float(iou.max()))
         elif len(dontcare) and ioa(det, dontcare).max() >= DONTCARE_IOA:
             labels.append(-1); ious.append(0.0)
@@ -150,13 +153,20 @@ def summarize(split, condition, seed):
 
 
 def main():
+    global OUT, CONF, MATCH_IOU
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
     ap.add_argument("--condition", default="clean", help="clean or <corruption>/<level>")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--all", action="store_true", help="all 16 conditions x 3 seeds (skips finished tables)")
     ap.add_argument("--overwrite", action="store_true", help="with --all: rebuild tables that already exist")
+    ap.add_argument("--conf", type=float, default=CONF, help="detection confidence (main 0.25; E8 0.01)")
+    ap.add_argument("--match-iou", type=float, default=MATCH_IOU, help="matching IoU (main 0.5; E8 0.3)")
+    ap.add_argument("--run", default="fp32", choices=PRECISIONS, help="output folder (paths.run_dirs)")
     a = ap.parse_args()
+    CONF, MATCH_IOU, OUT = a.conf, a.match_iou, run_dirs(a.run)["tables"]
+    if a.run == "fp32":
+        assert (CONF, MATCH_IOU) == (0.25, 0.5), "non-default settings must not overwrite the main tables: use --run"
     gt = load_gt(a.split)
 
     if not a.all:

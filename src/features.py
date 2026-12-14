@@ -69,8 +69,8 @@ def features_for_table(df):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
-    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
-                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
+    ap.add_argument("--run", "--precision", dest="precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4); e8_* = sensitivity runs (E8)")
     a = ap.parse_args()
     global TABLES, OUT
     TABLES = run_dirs(a.precision)["tables"]

@@ -133,8 +133,8 @@ def main():
     ap.add_argument("--split", default="val")
     ap.add_argument("--methods", nargs="+", default=LEARNED, choices=LEARNED)
     ap.add_argument("--overwrite", action="store_true", help="refit methods even if their oof file exists")
-    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
-                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
+    ap.add_argument("--run", "--precision", dest="precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4); e8_* = sensitivity runs (E8)")
     a = ap.parse_args()
     global FEATURES, OUT
     FEATURES = run_dirs(a.precision)["features"]

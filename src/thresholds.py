@@ -17,6 +17,7 @@ Reported per method (equal average over the 16 conditions, then mean over seeds)
 Input : runs/reliability/oof_<split>.csv
 Output: runs/reliability/labels_<split>.csv, runs/reliability/thresholds_<split>.csv
 Usage : py src/thresholds.py
+        py src/thresholds.py --target-high 0.95     # E8: stricter target, outputs *_t95.csv
 """
 import argparse
 from pathlib import Path
@@ -53,12 +54,16 @@ def choose(p, y, w):
 
 
 def main():
+    global OUT, TARGET_HIGH
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
-    ap.add_argument("--precision", default="fp32", choices=PRECISIONS,
-                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4)")
+    ap.add_argument("--run", "--precision", dest="precision", default="fp32", choices=PRECISIONS,
+                    help="fp32 = main analysis; int8 = Pi INT8 detections (E4); e8_* = sensitivity runs (E8)")
+    ap.add_argument("--target-high", type=float, default=TARGET_HIGH,
+                    help="reliable-group precision target (main 0.90; E8 0.95)")
     a = ap.parse_args()
-    global OUT
+    TARGET_HIGH = a.target_high
+    sfx = "" if abs(a.target_high - 0.90) < 1e-9 else f"_t{round(a.target_high * 100)}"
     OUT = run_dirs(a.precision)["reliability"]
 
     df = pd.read_csv(OUT / f"oof_{a.split}.csv")
@@ -77,8 +82,8 @@ def main():
                 out[te] = np.where(p >= th, "reliable", np.where(p < tl, "unreliable", "uncertain"))
                 trows.append({"method": m, "seed": seed, "fold": k, "tau_high": th, "tau_low": tl})
         lab[m] = out
-    lab.to_csv(OUT / f"labels_{a.split}.csv", index=False)
-    pd.DataFrame(trows).to_csv(OUT / f"thresholds_{a.split}.csv", index=False)
+    lab.to_csv(OUT / f"labels_{a.split}{sfx}.csv", index=False)
+    pd.DataFrame(trows).to_csv(OUT / f"thresholds_{a.split}{sfx}.csv", index=False)
 
     rows = []
     for (seed, cond), d in lab.groupby(["seed", "condition"]):
@@ -94,7 +99,7 @@ def main():
                          "share_uncertain": (L == "uncertain").mean(),
                          "share_unreliable": unr.mean()})
     r = pd.DataFrame(rows)
-    r.to_csv(OUT / f"threshold_metrics_{a.split}.csv", index=False)
+    r.to_csv(OUT / f"threshold_metrics_{a.split}{sfx}.csv", index=False)
     cols = ["rel_precision", "rel_coverage", "unrel_incorrect", "incorrect_captured",
             "share_uncertain", "share_unreliable"]
     per_seed = r.groupby(["seed", "method"])[cols].mean()
@@ -110,7 +115,7 @@ def main():
                                                          "incorrect_captured"]].mean()
             print(f"\n{m}: per condition, mean over seeds")
             print(t.loc[["clean"] + sorted(c for c in t.index if c != "clean")].round(3).to_string())
-    print(f"\n-> {OUT / f'labels_{a.split}.csv'}\n-> {OUT / f'threshold_metrics_{a.split}.csv'}")
+    print(f"\n-> {OUT / f'labels_{a.split}{sfx}.csv'}\n-> {OUT / f'threshold_metrics_{a.split}{sfx}.csv'}")
 
 
 if __name__ == "__main__":

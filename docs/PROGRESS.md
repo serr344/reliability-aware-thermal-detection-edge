@@ -26,6 +26,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | E4: INT8 detections on the Pi (val, 16 conditions × 3 seeds) | ✅ done | `src/pi_detect.py`, `runs/int8/pi_out/` |
 | E4: INT8 labelling, features, reliability, comparison with FP32 | ✅ done (val) | `src/label_edge.py`, `--precision int8`, `src/e4_compare.py`, `runs/int8/` |
 | E6 edge efficiency (Pi 5, FP32 / INT8, stage timing, memory, sizes) | ✅ done | `src/pi_bench.py`, `runs/edge/bench/` |
+| E8 sensitivity: 95 % target, matching IoU 0.3 | ✅ done (val) | `thresholds.py --target-high 0.95`, `runs/e8_iou03/` |
+| E8 sensitivity: confidence 0.01 | ⏳ next | `match.py --conf 0.01 --run e8_conf001` |
 
 ### Code map
 | File | Purpose |
@@ -50,8 +52,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/pi_smoke.py` | Pi: runs FP32 / INT8 on the bundle images, compares with the laptop and with each other, rough timing |
 | `src/pack_val_images.py` | Packs the val images (clean + 15 conditions) into one tar for the Pi |
 | `src/pi_detect.py` | Pi: INT8 detector + greedy NMS on val, 16 conditions × 3 seeds, resumable (E4) |
-| `src/label_edge.py` | E4: labels the Pi INT8 detections with the FP32 matching code → `runs/int8/tables/`; FP32 vs. INT8 P/R |
-| `src/paths.py` | Output folders per precision (`fp32` → `runs/…`, `int8` → `runs/int8/…`); used by `--precision` in features, quality, reliability, stats, thresholds, dece |
+| `src/label_edge.py` | E4: labels the Pi INT8 detections with the FP32 matching code → `runs/int8/tables/`; E8: `--from-tables fp32 --match-iou 0.3` relabels the FP32 detections; P/R vs. main FP32 |
+| `src/paths.py` | Output folders per run (`fp32` → `runs/…`; `int8`, `e8_iou03`, `e8_conf001` → `runs/<run>/…`); used by `--run` (alias `--precision`) in features, quality, reliability, stats, thresholds, dece |
 | `src/edge_features.py` | NumPy / OpenCV versions of the MetaDetect and QARL features for the Pi (no pandas) |
 | `src/check_edge_features.py` | Checks `edge_features.py` against `runs/<precision>/features/*.csv` (identical) |
 | `src/fit_deploy.py` | E6: tunes one B4 and one QARL model on all val detections of seed 42, saves the training matrix for the Pi |
@@ -752,10 +754,66 @@ Observations:
 - **Classifier latency spikes**: predict p95 (26–41 ms) is far above its median (≈ 4.7 ms) in both precisions, most likely contention with ONNX Runtime threads still spinning after inference. Medians are reported as the main latency figure; the means and FPS include the spikes. Not investigated further (an ONNX Runtime setting without spinning would be the next check).
 - Smaller differences between runs (read 3.8 vs. 5.5 ms median, pre 6.4 vs. 3.9 ms) concern the same code in both precisions and are within run-to-run noise of file I/O and caching; they do not change the conclusions.
 
+## 2026-12-14 (Mon) — E8 sensitivity analysis, part 1: 95 % target and matching IoU 0.3 (Sec. 9)
+
+**Why.** Sec. 9: E8 varies confidence (0.01), matching IoU (0.3) and the reliable-group target (95 %), one factor at a time with all other settings at their main values, rebuilding labels and refitting the reliability models consistently. Question: do the conclusions depend on these choices? FP32, val. Outputs in separate folders; the main results are untouched (`match.py` refuses non-default settings without `--run`).
+
+**Code.** `paths.py` run variants `e8_iou03`, `e8_conf001`; `--run` option (alias of `--precision`) in the chain; `thresholds.py --target-high` (outputs `*_t95.csv`); `match.py --conf / --match-iou / --run`; `label_edge.py --from-tables fp32 --match-iou 0.3 --run e8_iou03` relabels the existing FP32 detections (same boxes and candidate groups, so only the labels change).
+
+### E8a — reliable target 95 % (main models, only τhigh changes)
+
+Equal average over 16 conditions, mean (sd) over seeds:
+
+| Method | Reliable precision | Reliable coverage (90 % → 95 %) | Incorrect within unreliable | Incorrect captured | Uncertain share (90 % → 95 %) |
+|---|---|---|---|---|---|
+| B1 | 0.936 (0.008) | 0.652 → 0.464 | 0.571 | 0.005 | 0.345 → 0.533 |
+| B4 | 0.941 (0.006) | 0.698 → 0.491 | 0.707 | 0.480 | 0.105 → 0.311 |
+| B6 | 0.759 (0.145) | 0.062 → 0.009 | 0.581 | 0.054 | 0.887 → 0.941 |
+| MetaDetect + global | 0.941 (0.003) | 0.717 → 0.504 | 0.710 | 0.500 | 0.078 → 0.291 |
+| QARL | 0.940 (0.006) | 0.716 → 0.513 | 0.706 | 0.506 | 0.077 → 0.280 |
+
+- The stricter target shrinks the reliable group by ≈ 30 % (QARL coverage 0.72 → 0.51) and moves those detections to "uncertain" (QARL 8 % → 28 %); the unreliable side is unchanged (τlow does not depend on the high target).
+- As with 90 %, the target is slightly missed out of sample on the per-condition average (0.94 vs. 0.95).
+- Ordering unchanged: QARL ≈ MetaDetect + global ≥ B4 > B1 in coverage.
+
+### E8b — matching IoU 0.3 (same FP32 detections, relabelled; chain refitted)
+
+Detection (mean over seeds): clean precision 0.828 → 0.855, recall 0.913 → 0.942; 15 corrupted precision 0.727 → 0.787, recall 0.660 → 0.708. 2,625 of 56,119 detections (4.7 %) change from incorrect to correct (correct 37,881 → 40,506). The largest precision gains are where poorly localised errors dominated: severe motion blur 0.656 → 0.874, severe low resolution 0.823 → 0.928.
+
+Reliability (val, out-of-fold, equal average over 16 conditions, mean ± sd over seeds):
+
+| | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|
+| AUROC IoU 0.3 | 0.867 ± 0.011 | 0.867 | 0.899 ± 0.008 | 0.574 | 0.900 ± 0.006 | **0.902 ± 0.006** |
+| AUROC IoU 0.5 (main) | 0.829 | 0.828 | 0.861 | 0.563 | 0.862 | 0.863 |
+| ECE IoU 0.3 | 0.248 | 0.153 | 0.047 | 0.042 | 0.033 | **0.032** |
+| D-ECE IoU 0.3 | 0.274 | 0.185 | 0.079 | 0.110 | 0.069 | **0.068** |
+
+| Difference (paired group bootstrap, 2,000 resamples of 288 images) | IoU 0.3 | 95 % CI | IoU 0.5 (main) |
+|---|---|---|---|
+| **AUROC QARL − B4** | **+0.0039** | **[−0.0004, +0.0081]**, permutation **p = 0.129** | +0.0020, p = 0.41 |
+| AUROC B4 − B1 | +0.0312 | [+0.0229, +0.0395] | +0.0321 |
+| AUROC QARL − B1 | +0.0351 | [+0.0271, +0.0430] | +0.0341 |
+| AUROC MetaDetect + global − B4 | +0.0011 | [−0.0026, +0.0048] | +0.0012 |
+| **ECE QARL − B4** | **−0.0145** | **[−0.0164, −0.0091]** | −0.0104 |
+| ECE MetaDetect + global − B4 | −0.0130 | [−0.0151, −0.0079] | −0.0101 |
+| **D-ECE QARL − B4** | **−0.0109** | **[−0.0128, −0.0069]** | −0.0103 |
+
+AUROC per condition, IoU 0.5 → 0.3 (B4 / QARL): severe motion blur 0.692 / 0.695 → 0.831 / 0.832; severe low contrast 0.802 / 0.809 → 0.904 / 0.916; severe low resolution 0.792 / 0.803 → 0.882 / 0.888; clean 0.891 / 0.896 → 0.909 / 0.913; severe Gaussian noise 0.835 / 0.808 → 0.823 / 0.840 (QARL now above B4). ECE at severe motion blur: B4 0.105 → 0.034, QARL 0.100 → 0.032 (now at the level of the other conditions).
+
+Thresholds (equal average, mean over seeds): QARL reliable precision 0.890, coverage 0.864, incorrect within unreliable 0.795, incorrect captured 0.411, **uncertain share 0.000** (B4: 0.886 / 0.857 / 0.763 / 0.434 / 0.000; B1: 0.876 / 0.791 / 0.600 / 0.008 / 0.205).
+
+Observations:
+- **The primary conclusion does not depend on the matching IoU**: QARL − B4 AUROC grows slightly (+0.002 → +0.004) but stays non-significant (p = 0.13). The learned models beat the raw score by the same margin (≈ +0.03).
+- **The calibration gain of the quality features is robust and larger at IoU 0.3** (ECE QARL − B4 −0.0145, D-ECE −0.0109, intervals exclude 0). It again comes from the global quality features (MetaDetect + global −0.0130).
+- **The strict IoU 0.5 caps the achievable AUROC on tiny objects** (hypothesis from the QARL+ error analysis, now supported): with IoU 0.3 all methods gain ≈ 0.04 AUROC, and the gains concentrate in the conditions dominated by poorly localised errors (severe motion blur +0.14, severe low contrast / low resolution +0.09–0.11). The poor calibration and ranking at severe motion blur under IoU 0.5 were largely a labelling effect: the detector finds the person but shifts the box by 1–2 px on ≈ 9 px objects. For SAR, such detections lead the team to the person.
+- **Severe Gaussian noise remains the hardest condition** for ranking and calibration; there QARL is clearly better than B4 at IoU 0.3 (AUROC 0.840 vs. 0.823, ECE 0.094 vs. 0.177).
+- **Three-level output collapses to two levels for the learned models**: with better separation, the prespecified "largest reliable group ≥ 90 % correct" and "largest unreliable group ≥ 80 % incorrect" overlap, so τlow is capped at τhigh (rule fixed in `thresholds.py` from the start) and no detection is left uncertain. The unreliable target is now met (0.795), but the explicit human-review band disappears and 20 % of "unreliable" detections are still correct persons. Not changed post hoc; a deployment wanting a review band would use stricter targets (E8a: 95 % gives 28 % uncertain at IoU 0.5).
+
 ### Next steps (updated 2026-12-14)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). **Next:** E8 (matching IoU 0.3, confidence 0.01, 95 % target); test-set final runs; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). **Next:** E8 confidence 0.01; test-set final runs; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
