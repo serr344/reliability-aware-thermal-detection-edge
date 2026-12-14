@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-12)
+## Status at a glance (as of 2026-12-14)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -25,7 +25,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
 | E4: INT8 detections on the Pi (val, 16 conditions × 3 seeds) | ✅ done | `src/pi_detect.py`, `runs/int8/pi_out/` |
 | E4: INT8 labelling, features, reliability, comparison with FP32 | ✅ done (val) | `src/label_edge.py`, `--precision int8`, `src/e4_compare.py`, `runs/int8/` |
-| E6 edge efficiency | ⏳ | — |
+| E6 edge efficiency (Pi 5, FP32 / INT8, stage timing, memory, sizes) | ✅ done | `src/pi_bench.py`, `runs/edge/bench/` |
 
 ### Code map
 | File | Purpose |
@@ -52,6 +52,10 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/pi_detect.py` | Pi: INT8 detector + greedy NMS on val, 16 conditions × 3 seeds, resumable (E4) |
 | `src/label_edge.py` | E4: labels the Pi INT8 detections with the FP32 matching code → `runs/int8/tables/`; FP32 vs. INT8 P/R |
 | `src/paths.py` | Output folders per precision (`fp32` → `runs/…`, `int8` → `runs/int8/…`); used by `--precision` in features, quality, reliability, stats, thresholds, dece |
+| `src/edge_features.py` | NumPy / OpenCV versions of the MetaDetect and QARL features for the Pi (no pandas) |
+| `src/check_edge_features.py` | Checks `edge_features.py` against `runs/<precision>/features/*.csv` (identical) |
+| `src/fit_deploy.py` | E6: tunes one B4 and one QARL model on all val detections of seed 42, saves the training matrix for the Pi |
+| `src/pi_bench.py` | E6 (Pi): per-stage timing of detector + reliability layer, peak memory, temperature, model sizes |
 | `src/e4_compare.py` | E4: FP32 vs. INT8 AUROC / ECE per method, gap changes with a shared-weight image bootstrap, score discretisation |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
@@ -67,6 +71,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
 - **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins. For INT8 (E4) the edges are the tertiles of the INT8 detections (11.9 / 16.4 px); the small difference is ignored.
 - **Edge runtime and INT8 scheme (our choice):** ONNX Runtime (CPU) for both FP32 and INT8 (same backend, Sec. 6.6). Static INT8, QDQ format, per-channel int8 weights, uint8 activations, MinMax calibration on 200 random training images (seed 0). All learned convolutions are INT8; the detection head's fixed decoding stays FP32 (DFL convolution with fixed weights 0..15, box decoding, final concat of pixel boxes with [0, 1] scores).
+- **E6 timing setup (our choices):** 100 random val images per condition (seed 0, the same images for every condition and precision) × 16 conditions = 1,600 images per precision, after 10 warm-up images; detector seed 42 only (the seed does not change the network). The timed B4 / QARL classifiers are one deployable model each, tuned (same grid and grouped inner 3-fold CV) and fitted on all val detections of seed 42; they are used only for timing, never for reliability metrics. Fitted on the Pi itself from the saved training matrix, so laptop and Pi scikit-learn versions need not match. Classifier prediction runs with one OpenMP thread (with all threads its p95 was ≈ 84 ms in a cloud test because it competes with the ONNX Runtime threads). Peak memory = peak resident set size of the whole Python process (`ru_maxrss`).
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
 
 ---
@@ -700,10 +705,57 @@ Observations:
 - QARL's calibration advantage over B4 is kept on INT8 (ECE and D-ECE intervals exclude 0).
 - **Limitation — different detection sets**: FP32 and INT8 are compared on the same images, not the same boxes. The per-condition pattern (small losses on clean / mild, gains on severe conditions for every method) most likely reflects that INT8 keeps different, partly easier-to-separate detections under severe degradation (e.g. many more false positives under impulse noise, few detections under severe Gaussian noise), not a real improvement in ranking. Hence only the summary metrics are compared.
 
-### Next steps (updated 2026-12-12)
+## 2026-12-14 (Mon) — E6 edge efficiency on the Raspberry Pi 5 (`src/pi_bench.py`, Sec. 8 item 4)
+
+**Why.** Sec. 8 asks for FPS, end-to-end latency, detector / NMS / feature / classifier times, peak memory and model sizes at batch size one after warm-up, with feature extraction counted as reliability overhead. The question for SAR: how much does the reliability layer cost on the edge device, compared with the detector itself?
+
+**Setup.**
+- Features re-implemented without pandas (`src/edge_features.py`) so the Pi needs only numpy, opencv, onnxruntime and scikit-learn. Checked against the laptop feature tables on 7,083 FP32 and 7,308 INT8 detections (four tables): max relative difference ≈ 1e-15, i.e. identical; grayscale from the colour image gives the same quality features as reading the file in grayscale.
+- Deployable classifiers (see Deviations): `src/fit_deploy.py` on the laptop → tuned settings + training matrix; fitted on the Pi in ≈ 1–2 s (not timed).
+- Pi 5, Raspberry Pi OS (Debian, kernel 6.12.75, aarch64), Python 3.13.5, onnxruntime 1.32.0, scikit-learn 1.10.0, OpenCV 5.1.0, NumPy 2.5.5; ONNX Runtime 4 threads, classifier 1 thread; active cooling. Stages timed per image: read (PNG/JPEG decode), pre (letterbox + tensor), infer, post (decode + undo letterbox), NMS, MetaDetect features, quality features, B4 / QARL predict. Pipelines: detector = read … NMS; B4 = detector + MetaDetect + predict; QARL = detector + MetaDetect + quality + predict.
+- Runs: INT8 first (CPU 40 → 57 °C), FP32 directly afterwards without a cool-down (54 → 68 °C). CPU frequency stayed at 2,400 MHz and `vcgencmd get_throttled` = 0x0 throughout both runs, so no thermal throttling.
+
+**Results** (1,600 images per precision; ms; mean / median / p95):
+
+| Stage | FP32 | INT8 |
+|---|---|---|
+| read | 3.8 / 3.8 / 4.1 | 7.7 / 5.5 / 7.4 |
+| pre | 6.5 / 6.4 / 7.3 | 3.8 / 3.9 / 4.1 |
+| **infer** | **225.4 / 224.3 / 231.6** | **115.3 / 114.0 / 121.8** |
+| post | 0.6 / 0.6 / 0.6 | 0.6 / 0.6 / 0.7 |
+| NMS | 0.3 / 0.2 / 0.8 | 0.3 / 0.2 / 0.9 |
+| MetaDetect features | 0.4 / 0.2 / 1.5 | 0.4 / 0.2 / 1.5 |
+| quality features (QARL) | 9.9 / 9.8 / 11.1 | 8.4 / 8.1 / 9.5 |
+| B4 predict | 10.1 / 4.8 / 39.6 | 10.4 / 4.8 / 40.8 |
+| QARL predict | 7.2 / 4.6 / 32.7 | 6.9 / 4.7 / 26.2 |
+
+| Pipeline | FP32: mean (median) ms, FPS | INT8: mean (median) ms, FPS |
+|---|---|---|
+| Detector only | 236.5 (235.5), 4.23 FPS | 127.5 (124.5), 7.84 FPS |
+| + B4 | 247.0 (240.6), 4.05 FPS | 138.4 (131.0), 7.22 FPS |
+| **+ QARL** | **254.0 (250.7), 3.94 FPS** | **143.3 (139.2), 6.98 FPS** |
+| QARL overhead vs. detector | +17.5 ms mean (+7.4 %), median +14.8 | +15.7 ms mean (+12.3 %), median +13.6 |
+
+| | FP32 | INT8 |
+|---|---|---|
+| Peak memory (process RSS) | 270 MB (206 MB after loading models) | 235 MB (199 MB after loading) |
+| Detector ONNX | 12.2 MB | 3.5 MB |
+| B4 / QARL classifier (pickled) | 0.29 / 0.30 MB | 0.28 / 0.72 MB |
+
+Per condition, the QARL overhead grows with the number of kept boxes: median 8–9 ms under severe Gaussian noise (median 0 detections), 14–15 ms on clean images, 20 ms under severe impulse noise. Day vs. night: same detector time; QARL pipeline 2–3 ms slower at night (≈ 1 more detection per image).
+
+Observations:
+- **INT8 is ≈ 1.8× faster end to end** (QARL pipeline 254 → 143 ms; inference alone 225 → 115 ms, 2.0×), with 4× smaller detector weights and ≈ 35 MB less peak memory. Together with E4 (no measurable loss in reliability), INT8 is the better deployment choice.
+- **The reliability layer is cheap**: ≈ 15–18 ms per image regardless of precision (the features and the classifier are the same code); its share is larger for INT8 (12 % vs. 7 %) only because the detector is faster. MetaDetect features cost < 0.5 ms; most of the overhead is the classifier call (median ≈ 4.7 ms, mostly a fixed per-call cost) and, for QARL only, the image-quality features (8–10 ms, Laplacian / median filter / std on the full 640 × 512 image).
+- **QARL vs. B4 cost**: QARL adds ≈ 5–8 ms over B4 (quality features). For a ≈ 1 % AUROC difference that is not significant on val and a significant calibration gain, this is the price of the quality features on the edge.
+- **Memory is not a constraint**: < 300 MB peak, well within the 2 GB Pi 5 of the proposal.
+- **Classifier latency spikes**: predict p95 (26–41 ms) is far above its median (≈ 4.7 ms) in both precisions, most likely contention with ONNX Runtime threads still spinning after inference. Medians are reported as the main latency figure; the means and FPS include the spikes. Not investigated further (an ONNX Runtime setting without spinning would be the next check).
+- Smaller differences between runs (read 3.8 vs. 5.5 ms median, pre 6.4 vs. 3.9 ms) concern the same code in both precisions and are within run-to-run noise of file I/O and caching; they do not change the conclusions.
+
+### Next steps (updated 2026-12-14)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). **Next:** Pi full timing (E6); B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). **Next:** E8 (matching IoU 0.3, confidence 0.01, 95 % target); test-set final runs; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
