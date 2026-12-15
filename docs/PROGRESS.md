@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-14)
+## Status at a glance (as of 2026-12-15)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -27,7 +27,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | E4: INT8 labelling, features, reliability, comparison with FP32 | ✅ done (val) | `src/label_edge.py`, `--precision int8`, `src/e4_compare.py`, `runs/int8/` |
 | E6 edge efficiency (Pi 5, FP32 / INT8, stage timing, memory, sizes) | ✅ done | `src/pi_bench.py`, `runs/edge/bench/` |
 | E8 sensitivity: 95 % target, matching IoU 0.3 | ✅ done (val) | `thresholds.py --target-high 0.95`, `runs/e8_iou03/` |
-| E8 sensitivity: confidence 0.01 | ⏳ next | `match.py --conf 0.01 --run e8_conf001` |
+| E8 sensitivity: confidence 0.01 | ✅ done (val) | `match.py --conf 0.01 --run e8_conf001`, `runs/e8_conf001/` |
 
 ### Code map
 | File | Purpose |
@@ -71,7 +71,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 - **YOLOv8 adaptation of MetaDetect (Revision Note 7):** YOLOv8 has no separate objectness score and we use a single class, so MetaDetect's objectness and class-probability channels collapse into one person score; only score, box geometry and candidate-group statistics are used. Dropout-based features are not applicable (non-dropout detector).
 - **Our implementation choices in reliability fitting:** condition-balanced sample weights and tuning by the equal average of per-condition AUROC; grid depth 2/3/4, lr 0.02/0.05/0.1, min leaf 20/50, 400 iterations; 3 inner folds; ECE with 15 equal-width bins. The proposal fixes which settings are tuned, not their values.
 - **DontCare rule:** an unmatched detection is *ignored* if ≥ 50 % of its area lies inside a DontCare box (intersection over detection area). The 50 % threshold is our choice.
-- **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins. For INT8 (E4) the edges are the tertiles of the INT8 detections (11.9 / 16.4 px); the small difference is ignored.
+- **D-ECE binning (our choice; the proposal fixes only that bins are prespecified and shared):** probability 5 equal-width bins × box-centre x 3 × box-centre y 3 × box scale √area 3 (edges = tertiles of all val detections, 12.1 / 16.8 px) = 135 bins. For INT8 (E4) the edges are the tertiles of the INT8 detections (11.9 / 16.4 px); the small difference is ignored. E8: matching IoU 0.3 uses the same detections (12.1 / 16.8 px); confidence 0.01 has many more small boxes, so its edges are 6.3 / 9.6 px.
 - **Edge runtime and INT8 scheme (our choice):** ONNX Runtime (CPU) for both FP32 and INT8 (same backend, Sec. 6.6). Static INT8, QDQ format, per-channel int8 weights, uint8 activations, MinMax calibration on 200 random training images (seed 0). All learned convolutions are INT8; the detection head's fixed decoding stays FP32 (DFL convolution with fixed weights 0..15, box decoding, final concat of pixel boxes with [0, 1] scores).
 - **E6 timing setup (our choices):** 100 random val images per condition (seed 0, the same images for every condition and precision) × 16 conditions = 1,600 images per precision, after 10 warm-up images; detector seed 42 only (the seed does not change the network). The timed B4 / QARL classifiers are one deployable model each, tuned (same grid and grouped inner 3-fold CV) and fitted on all val detections of seed 42; they are used only for timing, never for reliability metrics. Fitted on the Pi itself from the saved training matrix, so laptop and Pi scikit-learn versions need not match. Classifier prediction runs with one OpenMP thread (with all threads its p95 was ≈ 84 ms in a cloud test because it competes with the ONNX Runtime threads). Peak memory = peak resident set size of the whole Python process (`ru_maxrss`).
 - **Candidate pool for MetaDetect features** = all raw boxes with score ≥ the detection confidence (0.25 main; 0.01 in E8), the kept box counted in its group.
@@ -810,10 +810,57 @@ Observations:
 - **Severe Gaussian noise remains the hardest condition** for ranking and calibration; there QARL is clearly better than B4 at IoU 0.3 (AUROC 0.840 vs. 0.823, ECE 0.094 vs. 0.177).
 - **Three-level output collapses to two levels for the learned models**: with better separation, the prespecified "largest reliable group ≥ 90 % correct" and "largest unreliable group ≥ 80 % incorrect" overlap, so τlow is capped at τhigh (rule fixed in `thresholds.py` from the start) and no detection is left uncertain. The unreliable target is now met (0.795), but the explicit human-review band disappears and 20 % of "unreliable" detections are still correct persons. Not changed post hoc; a deployment wanting a review band would use stricter targets (E8a: 95 % gives 28 % uncertain at IoU 0.5).
 
-### Next steps (updated 2026-12-14)
+## 2026-12-15 (Tue) — E8 sensitivity analysis, part 2: confidence 0.01 (Sec. 9)
+
+**Run.** `match.py --all --conf 0.01 --run e8_conf001`: new FP32 detections with confidence 0.01 (same NMS IoU 0.70, matching IoU 0.5); the MetaDetect candidate pool is all raw boxes ≥ 0.01. Then the full chain with `--run e8_conf001`. Detection ≈ 10 min (GPU), features + quality ≈ 6 min, reliability ≈ 4 h (5 methods; interrupted once by the laptop sleeping and resumed from the saved per-method files), stats ≈ 15 min.
+
+**Detection** (mean over seeds): 310,103 scored detections (main 56,119; ×5.5), of which only 14 % are correct (43,990 vs. 37,881 in the main setting). 197k (63 %) come from impulse noise (severe: up to 53,552 per seed, precision 1.5 %). Clean precision 0.828 → 0.455, recall 0.913 → 0.951; 15 corrupted precision 0.727 → 0.352, recall 0.660 → 0.774. Missed persons 18,183 → 12,074 (−34 %). Quality features of the added (incorrect) detections: l_absdiff 6.8 vs. 23.2 for correct ones — mostly low-score boxes with no warm object.
+
+**Reliability** (val, out-of-fold, equal average over 16 conditions, mean over seeds):
+
+| | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|
+| AUROC conf 0.01 | 0.921 | 0.920 | 0.952 | 0.608 | 0.953 | **0.954** |
+| AUROC conf 0.25 (main) | 0.829 | 0.828 | 0.861 | 0.563 | 0.862 | 0.863 |
+| ECE conf 0.01 | 0.109 | 0.107 | 0.033 | 0.041 | 0.022 | **0.022** |
+| D-ECE conf 0.01 | 0.118 | 0.116 | 0.043 | 0.096 | 0.034 | **0.034** |
+
+| Difference (paired group bootstrap, 2,000 resamples of 290 images) | conf 0.01 | 95 % CI | conf 0.25 (main) |
+|---|---|---|---|
+| **AUROC QARL − B4** | **+0.0022** | **[+0.0013, +0.0032]**, permutation **p = 0.0003** | +0.0020, p = 0.41 |
+| AUROC B4 − B1 | +0.0314 | [+0.0283, +0.0351] | +0.0321 |
+| AUROC QARL − B1 | +0.0336 | [+0.0305, +0.0372] | +0.0341 |
+| AUROC MetaDetect + global − B4 | +0.0008 | [+0.0001, +0.0014] | +0.0012 |
+| **ECE QARL − B4** | **−0.0105** | **[−0.0108, −0.0071]** | −0.0104 |
+| ECE MetaDetect + global − B4 | −0.0110 | [−0.0111, −0.0075] | −0.0101 |
+| ECE B2 − B1 | −0.0017 | [−0.0023, −0.0011] | −0.0787 |
+| **D-ECE QARL − B4** | **−0.0088** | **[−0.0086, −0.0058]** | −0.0103 |
+| D-ECE MetaDetect + global − B4 | −0.0087 | [−0.0083, −0.0057] | −0.0100 |
+
+Sparse D-ECE bins (< 10 detections): 3–4 % of detections (main 21–32 %). For the calibration differences the point estimate lies at or just outside the percentile interval: ECE / D-ECE are biased statistics, so the bootstrap distribution of the difference is shifted towards 0; the sign is unaffected.
+
+Thresholds (equal average, mean over seeds):
+
+| Method | Reliable precision | Reliable coverage | Incorrect within unreliable | Incorrect captured | Uncertain share | Unreliable share |
+|---|---|---|---|---|---|---|
+| B1 | 0.854 | 0.308 | 0.870 | 0.942 | 0.000 | 0.692 |
+| B4 | 0.878 | 0.319 | 0.880 | 0.940 | 0.000 | 0.681 |
+| B6 | 0.702 | 0.001 | 0.706 | 0.579 | 0.462 | 0.537 |
+| MetaDetect + global | 0.878 | 0.326 | 0.889 | 0.938 | 0.000 | 0.674 |
+| QARL | 0.880 | 0.326 | 0.889 | 0.938 | 0.000 | 0.674 |
+
+Observations:
+- **Same effect size, now detectable.** QARL − B4 AUROC is +0.0022 (main +0.0020), but with 5.5× more detections the interval narrows from ≈ ±0.004 to ≈ ±0.001 and the difference becomes significant (p = 0.0003). The added detections are the kind where the local ring contrast is informative (no warm object). This is a sensitivity run, not the pre-registered primary test (confidence 0.25, test split), whose val result stays non-significant; it suggests that the main-setting null result partly reflects limited power for a difference of ≈ 0.002 AUROC, which also applies to the test split.
+- **All AUROCs rise by ≈ 0.09** because most added detections are very-low-score noise that is easy to separate; absolute values are not comparable with the main setting, differences between methods are.
+- **Calibration gain of the quality features holds again** (ECE −0.0105, D-ECE −0.0088), now in all three E8 settings and in INT8.
+- **The raw score forms a useful unreliable group at confidence 0.01**: low-score detections are almost all wrong, so B1 now captures 94 % of the incorrect detections (main: 0.5 %), like the learned models. The learned layer keeps its AUROC (+0.03) and calibration advantage over B1, but its threshold-level advantage largely disappears in this setting. B2 barely changes B1 (ECE −0.002): at confidence 0.01 the raw score is already much better calibrated.
+- **Uncertain band collapses again** (prespecified τlow cap, as in E8b).
+- **SAR trade-off**: a low confidence threshold with a reliability layer on top finds 34 % more of the missed persons (recall corrupted 0.66 → 0.77) while the layer labels ≈ 94 % of the added false positives unreliable; the cost is a lower reliable-group precision (0.88 vs. 0.89 target 0.90) and ≈ 5× more boxes to process on the edge (feature + classifier cost scales with the number of boxes, E6).
+
+### Next steps (updated 2026-12-15)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). **Next:** E8 confidence 0.01; test-set final runs; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). **Next:** test-set final runs; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
