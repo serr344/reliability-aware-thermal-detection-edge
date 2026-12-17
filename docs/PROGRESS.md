@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-15)
+## Status at a glance (as of 2026-12-17)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -28,6 +28,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | E6 edge efficiency (Pi 5, FP32 / INT8, stage timing, memory, sizes) | ✅ done | `src/pi_bench.py`, `runs/edge/bench/` |
 | E8 sensitivity: 95 % target, matching IoU 0.3 | ✅ done (val) | `thresholds.py --target-high 0.95`, `runs/e8_iou03/` |
 | E8 sensitivity: confidence 0.01 | ✅ done (val) | `match.py --conf 0.01 --run e8_conf001`, `runs/e8_conf001/` |
+| Final test run (FP32), frozen protocol: E1, E2, E3, ECE / D-ECE, thresholds, E5 | ✅ done (test) | `src/final_test.py`, `runs/reliability/*_test*` |
+| B3 MC Dropout (dropout detector, T = 10), val + test, 3 seeds | ✅ done | `src/b3_train.py`, `src/b3_mc.py`, `src/b3_reliability.py`, `runs/b3/` |
 
 ### Code map
 | File | Purpose |
@@ -61,6 +63,10 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/e4_compare.py` | E4: FP32 vs. INT8 AUROC / ECE per method, gap changes with a shared-weight image bootstrap, score discretisation |
 | `src/e7_motion_blur.py` | E7: reliability models, B2 temperature and thresholds fitted without motion blur, evaluated on motion blur |
 | `src/match.py` | One-to-one matching (IoU ≥ 0.5) → per-detection table + per-image missed persons; `--all` for 16 conditions × 3 seeds |
+| `src/final_test.py` | Final test run: final models fitted on all val, val thresholds with minimum support, test labels and metrics |
+| `src/b3_train.py` | B3: YOLOv8n with head dropout, trained like the main detector |
+| `src/b3_mc.py` | B3: T-pass MC Dropout inference, per-anchor mean / std, same NMS and matching, MC features |
+| `src/b3_reliability.py` | B3: gradient boosting on MC features (val OOF + test) and comparison with B1 / B4 / QARL |
 
 ### Deviations from the proposal and open assumptions
 - **Impulse noise levels** lowered 10× (0.05 / 0.1 / 0.2 % instead of 0.5 / 1 / 2 %) after the training-only pilot — see 2026-12-03.
@@ -931,10 +937,59 @@ D-ECE uses the val scale edges 12.1 / 16.8 px; share of detections in sparse bin
 - **Labels.** The 90 % reliable target transfers to test for all learned methods (0.906–0.909); QARL has the highest coverage and captures the most incorrect detections. The unreliable group is purer on val (≈ 0.81–0.83) than on test (≈ 0.75 for all methods), i.e. the 80 % target does not fully transfer (val → test shift, not method-specific).
 - **Remaining weak spots.** Severe Gaussian noise and severe motion blur keep ECE ≈ 0.07–0.09 for all methods (E8b: the motion blur part is largely a matching-IoU effect). Day images are harder for the detector and the QARL AUROC gain is not significant there (smaller subset).
 
+## 2026-12-17 (Thu) — B3 MC Dropout (secondary baseline; `src/b3_train.py`, `src/b3_mc.py`, `src/b3_reliability.py`)
+
+**Why.** Sec. 4 / E2: B3 is the multi-pass uncertainty baseline. It needs its own dropout-equipped detector, so its detections differ from the shared detections of B1–B6 / QARL. The question for the report: how much reliability does a T-pass method give, and at what cost, compared with the single-pass QARL.
+
+**Setup (fixed before running).**
+- **Detector:** YOLOv8n with `nn.Dropout(0.1)` inserted before the last 1×1 conv of each of the 6 Detect head branches (box cv2 and class cv3, 3 scales), added after loading the COCO weights. Training identical to the main detector (SGD, imgsz 800, batch 8, lr0 0.01, 100 epochs, same seeds 42 / 123 / 2026, deterministic, best.pt by hold-out fitness; official val / test unused).
+- **MC inference:** dropout on (BatchNorm in eval mode), T = 10 passes as one batch of 10 copies of the letterboxed image; scores and boxes averaged per anchor (YOLOv8 predicts on a fixed grid, so no box clustering is needed). The mean predictions go through the main pipeline unchanged: confidence 0.25, greedy NMS IoU 0.70, one-to-one matching IoU 0.5, DontCare rule. Dropout masks are seeded per seed and condition (reproducible). Check: with p = 0 the output equals the main `det_val_clean_s42` table exactly.
+- **MC features per kept box:** mean score, score std, std of x1 / x2 divided by box width and of y1 / y2 divided by box height (6 features).
+- **B3 probability:** gradient boosting on the 6 MC features with exactly the B4 / QARL procedure (same image → fold map as the main run, grouped inner tuning, same grid, condition-balanced weights); val out-of-fold, test from a model tuned and fitted on all val of the same seed. `b3_raw` = MC mean score (uncalibrated reference).
+- **Comparison:** each method on its own detections (AUROC, ECE per seed and condition, equal average over 16 conditions, mean over 3 seeds). Differences get a group bootstrap over original images (2,000 resamples, same image weights for all methods); detections are not paired, so these intervals are descriptive.
+
+**Dropout detectors (hold-out, best epoch).**
+
+| Seed | Best epoch | P | R | mAP50 | mAP50-95 | Train time |
+|---|---|---|---|---|---|---|
+| 42 | 94 | 0.891 | 0.900 | 0.928 | 0.517 | 1.03 h |
+| 123 | 89 | 0.900 | 0.880 | 0.925 | 0.518 | 1.04 h |
+| 2026 | 99 | 0.907 | 0.885 | 0.928 | 0.523 | 0.99 h |
+| **mean** | | 0.899 | 0.888 | 0.927 | 0.519 | |
+
+Same level as the main detectors (mAP50-95 0.519 ± 0.001). Detection at conf 0.25 / IoU 0.5 with the MC mean (test, mean over seeds): clean P 0.844 / R 0.926 (main 0.836 / 0.924); 15 corrupted P 0.754 / R 0.681 (main 0.739 / 0.676). Under moderate / severe Gaussian noise the seeds behave very differently (seed 42: many false positives, P 0.29 / 0.14 on test; seeds 123 / 2026: few detections, P 0.60–0.90), as for the main detectors (seed 2026 kept only 72 detections at severe Gaussian noise).
+
+**Reliability (each method on its own detections; equal average over 16 conditions, mean over 3 seeds).**
+
+| | B1 | B4 | QARL | B3 raw (MC mean) | **B3** |
+|---|---|---|---|---|---|
+| AUROC val | 0.829 | 0.861 | 0.863 | 0.834 | 0.839 |
+| ECE val | 0.200 | 0.049 | 0.039 | 0.228 | 0.071 |
+| AUROC test | 0.835 | 0.875 | **0.880** | 0.828 | 0.843 |
+| ECE test | 0.205 | 0.048 | **0.034** | 0.233 | 0.065 |
+
+| Difference (test; group bootstrap over 578 images) | AUROC | ECE |
+|---|---|---|
+| QARL − B3 | **+0.0370** [+0.0285, +0.0441] | **−0.0310** [−0.0326, −0.0240] |
+| B4 − B3 | +0.0319 [+0.0232, +0.0393] | −0.0166 [−0.0197, −0.0113] |
+| B3 − B1 | +0.0077 [+0.0011, +0.0153] | −0.1402 [−0.1452, −0.1297] |
+| B3 − B3 raw | +0.0147 [+0.0079, +0.0200] | −0.1685 [−0.1726, −0.1585] |
+
+Val (290 images): QARL − B3 AUROC +0.0238 [+0.0136, +0.0332], ECE −0.0319 [−0.0336, −0.0201]; B3 − B1 AUROC +0.0104 [+0.0024, +0.0187]. Seed 42 alone (first run) gave the same picture (test QARL − B3 +0.034).
+
+**Cost.** Laptop (RTX 3050 Ti), 10 passes as one batch: median 66 ms per image for the MC forward. On the Pi 5 CPU the passes cannot run in parallel; by E6 (detector 236.5 ms FP32) 10 passes would take ≈ 2.4 s per image versus 254 ms for the full QARL pipeline. This Pi figure is an estimate (10 × measured single-pass detector time), not measured.
+
+**Findings.**
+- **MC Dropout is clearly weaker than the single-pass learned methods.** B3 is below B4 and QARL on test in AUROC (−0.032 / −0.037) and ECE (+0.017 / +0.031), on val as well. Per test condition, B3's AUROC is below B4 and QARL in all 16 conditions and its ECE is above QARL in all 16 (vs. B4 lower only at moderate low resolution, 0.033 vs. 0.036). The largest gaps: severe low contrast (ECE 0.156 vs. QARL 0.034) and severe impulse noise (AUROC 0.904 vs. 0.973).
+- **The MC uncertainty adds little to the raw score.** B3 − B1 AUROC is only +0.008 on test; the raw MC mean ranks worse than the single-pass score of the main detector (0.828 vs. 0.835). Most of B3's ECE gain over B1 comes from the learned calibration (B3 − B3 raw ECE −0.169), not from the uncertainty itself.
+- **Not a detector-quality effect.** The dropout detectors match the main detectors on the hold-out and are slightly better on corrupted test images (P 0.754 vs. 0.739).
+- **Cost–benefit.** B3 needs 10 forward passes (≈ 10× detector cost on a CPU edge device) and gives lower reliability than QARL, which adds ≈ 17 ms to one pass on the Pi. This supports the proposal's motivation for a single-pass reliability layer.
+- **Limitations.** One dropout rate (0.1), one position (head, before the final convs) and T = 10 were tested, fixed before running; other choices could change B3. Comparison on different detection sets (descriptive intervals).
+
 ### Next steps (updated 2026-12-17)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). **Next:** B3 MC Dropout; B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). **Next:** B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
