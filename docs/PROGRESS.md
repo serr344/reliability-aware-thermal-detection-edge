@@ -875,10 +875,66 @@ Observations:
 
 **Scope.** E4 (INT8) on test only if time allows (Pi detections on test, INT8 models fitted on INT8 val). E7, E8 and QARL+ stay validation-only and are reported as such.
 
+## 2026-12-17 (Thu) — Final test run (FP32, frozen protocol; `src/final_test.py`)
+
+Run once on the official test split under the protocol above (committed as c936d7a before the first test-split detection). Commands: `match.py --split test --all`, `features.py`, `quality.py`, `final_test.py` (+ `--target-high 0.95`), `stats.py`, `dece.py`, `daynight.py`, all with `--split test`. Nothing was changed after seeing test results.
+
+**Data.** 579 images × 16 conditions × 3 seeds → 125,392 scored detections (86,716 correct, 38,676 incorrect; 69 %), 2.2× the val count. 573 original images have at least one detection and form the bootstrap / permutation groups.
+
+**E1 detection (conf 0.25, IoU 0.5), mean over seeds.** Clean P 0.836 / R 0.924; mean of the 15 corrupted conditions P 0.739 / R 0.676. Same pattern as val: recall collapses under moderate / severe Gaussian noise (severe: R 0.02–0.16; seed 2026 keeps only 72 detections, so its per-condition metrics are noisy), impulse noise severe floods false positives (seed 42: 7,566 of 8,754 detections incorrect), severe motion blur P ≈ 0.68 / R ≈ 0.41.
+
+**E2 / E3 (equal average over 16 conditions, mean over seeds).**
+
+| | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
+|---|---|---|---|---|---|---|
+| AUROC | 0.835 | 0.835 | 0.875 | 0.584 | 0.878 | **0.880** |
+| ECE (15 bins) | 0.205 | 0.121 | 0.048 | 0.047 | 0.036 | **0.034** |
+| D-ECE (135 bins) | 0.226 | 0.149 | 0.076 | 0.111 | 0.066 | **0.064** |
+
+Paired group bootstrap (2,000 resamples of 573 original images), 95 % percentile CI:
+
+| Difference | Estimate | 95 % CI |
+|---|---|---|
+| **AUROC QARL − B4 (primary)** | **+0.0051** | **[+0.0028, +0.0073]**, permutation **p = 0.0036** (10,000) |
+| AUROC MetaDetect + global − B4 | +0.0034 | [+0.0017, +0.0053] |
+| AUROC B4 − B1 | +0.0397 | [+0.0332, +0.0458] |
+| AUROC QARL − B1 | +0.0447 | [+0.0381, +0.0512] |
+| ECE QARL − B4 | −0.0144 | [−0.0155, −0.0100] |
+| ECE MetaDetect + global − B4 | −0.0120 | [−0.0127, −0.0079] |
+| ECE B4 − B2 | −0.0730 | [−0.0754, −0.0643] |
+| ECE B2 − B1 | −0.0838 | [−0.0886, −0.0784] |
+| D-ECE QARL − B4 | −0.0114 | [−0.0122, −0.0081] |
+| D-ECE MetaDetect + global − B4 | −0.0095 | [−0.0099, −0.0064] |
+
+D-ECE uses the val scale edges 12.1 / 16.8 px; share of detections in sparse bins (< 10) 0.14 for B4 / QARL.
+
+**Three-level labels** (val thresholds, minimum support 100; mean over 16 conditions, then seeds):
+
+| Target 90 % | rel. precision | rel. coverage | unrel. incorrect | incorrect captured | uncertain share |
+|---|---|---|---|---|---|
+| B1 | 0.891 | 0.659 | 0.668 (seed 2026 only) | 0.005 | 0.339 |
+| B4 | 0.906 | 0.707 | 0.748 | 0.496 | 0.105 |
+| B6 | – (disabled / empty) | 0.000 | 0.636 | 0.054 | 0.951 |
+| MetaDetect + global | 0.907 | 0.724 | 0.757 | 0.513 | 0.082 |
+| QARL | **0.909** | **0.725** | 0.750 | **0.528** | 0.076 |
+
+95 % target: reliable precision B1 0.943, B4 0.950, MetaDetect + global 0.954, QARL 0.953; coverage 0.471 / 0.495 / 0.508 / **0.525**; uncertain share B4 0.317, QARL 0.277. Label counts (90 %, all seeds and conditions, n = 125,392): QARL 84,241 reliable / 8,486 uncertain / 32,665 unreliable; B4 83,871 / 10,971 / 30,550; B1 80,109 / 45,007 / 276.
+
+**E5 day / night** (models not refitted; 183 day / 396 night images). Detection clean P / R day 0.728 / 0.862, night 0.868 / 0.940. AUROC QARL − B4: day +0.0022 [−0.0041, +0.0083], night +0.0039 [+0.0018, +0.0062]. ECE QARL − B4: day −0.0111 [−0.0165, −0.0022], night −0.0146 [−0.0157, −0.0100]. B4 − B1 AUROC ≈ +0.04 in both.
+
+**Threshold group sizes: protocol text vs. this run.** The val group sizes written into the protocol came from a code check of `final_test.py --split val` in a separate Linux environment. On the laptop run the τ values of B4, MetaDetect + global and QARL are identical, but B1 and B6 differ slightly: B1 unreliable 7 / 34 / 130 (protocol text: 7 / 31 / 130; same decision, disabled for seeds 42 and 123); B6 reliable 242 / 696 / 21 (16; still disabled for seed 2026), B6 unreliable 4,508 / 186 / 2,023 (4,503 / 0 / 2,063; seed 123 is now active). Cause (checked on val only): `thresholds.choose` sorts with an unstable sort, so the order of tied predictions, and with it the chosen cut inside a tie, depends on platform. B1 (scores rounded to 5 decimals) and especially B6 (image-level features → many identical predictions) have many ties; the continuous learned methods do not. The code was not changed after seeing test results; the laptop run is the reported result.
+
+**Findings.**
+- **Primary hypothesis supported on test.** QARL − B4 AUROC +0.0051 [+0.0028, +0.0073], p = 0.0036. On val the same comparison was +0.0020, p = 0.41. Possible reasons for the larger test effect (not tested): final models fitted on all val detections instead of 4/5 in OOF, and 2.2× more test detections. In absolute terms the gain is small; the step from B1 to B4 (+0.040) is an order of magnitude larger.
+- **Ordering B1 < B4 < MetaDetect + global < QARL holds for AUROC, ECE and D-ECE.** Global quality adds +0.0034 AUROC over MetaDetect; local ring contrast adds a further ≈ +0.0016 (point difference QARL − MetaDetect + global, no interval computed). Quality features alone (B6) are calibrated on average (ECE 0.047) but barely discriminate (AUROC 0.58).
+- **Calibration is the clearest gain.** ECE −0.0144 and D-ECE −0.0114 versus B4, largest under severe low contrast (ECE 0.110 → 0.034). Temperature scaling (B2) removes less than half of B1's miscalibration. As in E8c, the ECE / D-ECE point estimates lie slightly outside their percentile intervals (bias of binned calibration errors); the sign is unaffected.
+- **Labels.** The 90 % reliable target transfers to test for all learned methods (0.906–0.909); QARL has the highest coverage and captures the most incorrect detections. The unreliable group is purer on val (≈ 0.81–0.83) than on test (≈ 0.75 for all methods), i.e. the 80 % target does not fully transfer (val → test shift, not method-specific).
+- **Remaining weak spots.** Severe Gaussian noise and severe motion blur keep ECE ≈ 0.07–0.09 for all methods (E8b: the motion blur part is largely a matching-IoU effect). Day images are harder for the detector and the QARL AUROC gain is not significant there (smaller subset).
+
 ### Next steps (updated 2026-12-17)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). **Next:** test-set final run; B3 MC Dropout; B5 (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). **Next:** B3 MC Dropout; B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
