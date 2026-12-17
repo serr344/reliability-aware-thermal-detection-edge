@@ -6,7 +6,8 @@ image border is penalised. Fixed binning, identical for every method:
   - probability p           : 5 equal-width bins on [0, 1]
   - box centre x / 640      : 3 equal-width bins
   - box centre y / 512      : 3 equal-width bins
-  - box scale sqrt(area) px : 3 bins, edges = tertiles of all val detections (method-independent)
+  - box scale sqrt(area) px : 3 bins, edges = tertiles of all val detections (method-independent);
+                              for the test split the same val edges are reused (frozen protocol)
   -> 5 x 3 x 3 x 3 = 135 bins;  D-ECE = sum_b (n_b / N) |accuracy_b - mean p_b|
 Computed per seed and condition, equal average over the 16 conditions, then mean over seeds (as ECE).
 Sparse bins: the share of detections that fall in bins with fewer than 10 detections is reported.
@@ -34,12 +35,27 @@ METHODS = ["b1", "b2", "b4", "b6", "meta_global", "qarl"]
 PAIRS = [("qarl", "b4"), ("meta_global", "b4"), ("b4", "b2"), ("b2", "b1")]
 
 
-def box_bins(meta):
-    """Method-independent bin index from box location and scale."""
+def scale_edges(meta):
+    """Tertiles of box scale sqrt(area) in px."""
+    return np.percentile(np.sqrt(meta["k_area"].to_numpy()), [100 / 3, 200 / 3])
+
+
+def load(split):
+    """OOF / test predictions merged with kept-box coordinates."""
+    df = pd.read_csv(OUT / f"oof_{split}.csv")
+    meta = pd.read_csv(FEATURES / f"meta_{split}.csv", usecols=KEYS + ["k_x1", "k_y1", "k_x2", "k_y2", "k_area"])
+    df = df.merge(meta, on=KEYS, how="left", validate="one_to_one")
+    assert df["k_area"].notna().all()
+    return df
+
+
+def box_bins(meta, edges=None):
+    """Method-independent bin index from box location and scale (edges: fixed scale edges, else own tertiles)."""
     cx = (meta["k_x1"] + meta["k_x2"]) / 2 / W
     cy = (meta["k_y1"] + meta["k_y2"]) / 2 / H
     sc = np.sqrt(meta["k_area"].to_numpy())
-    edges = np.percentile(sc, [100 / 3, 200 / 3])
+    if edges is None:
+        edges = scale_edges(meta)
     bx = np.minimum((cx.to_numpy() * LOC_BINS).astype(int), LOC_BINS - 1)
     by = np.minimum((cy.to_numpy() * LOC_BINS).astype(int), LOC_BINS - 1)
     bs = np.searchsorted(edges, sc, side="right")
@@ -70,11 +86,10 @@ def main():
     OUT = run_dirs(a.precision)["reliability"]
     FEATURES = run_dirs(a.precision)["features"]
 
-    df = pd.read_csv(OUT / f"oof_{a.split}.csv")
-    meta = pd.read_csv(FEATURES / f"meta_{a.split}.csv", usecols=KEYS + ["k_x1", "k_y1", "k_x2", "k_y2", "k_area"])
-    df = df.merge(meta, on=KEYS, how="left", validate="one_to_one")
-    assert df["k_area"].notna().all()
-    bb, edges = box_bins(df)
+    df = load(a.split)
+    # Scale edges always come from the val detections, so test bins are fixed before looking at test.
+    edges = scale_edges(df if a.split == "val" else load("val"))
+    bb, edges = box_bins(df, edges)
     print(f"D-ECE bins: p {P_BINS} x centre-x {LOC_BINS} x centre-y {LOC_BINS} x scale {SCALE_BINS} "
           f"(scale edges {edges[0]:.1f} / {edges[1]:.1f} px) = {P_BINS * LOC_BINS ** 2 * SCALE_BINS}")
 
