@@ -4,14 +4,14 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-17)
+## Status at a glance (as of 2026-12-18)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
 | Data: HIT-UAV Person, official splits + training hold-out (Sec. 7) | ✅ done | `src/prepare_person.py`, split table below |
 | Detector: YOLOv8n fine-tuned, 3 seeds (Sec. 6.1, 9) | ✅ done | hold-out mAP50-95 0.519 ± 0.001 |
 | Synthetic degradations, 5 × 3, training-only pilot (Sec. 6.2, Table 1) | ✅ done, settings frozen | `src/corrupt.py`, pilot tables |
-| E1 clean vs. degraded detection | 🔸 preliminary on val | `src/eval_detector.py`, E1 table |
+| E1 clean vs. degraded detection | ✅ done (val preliminary; test final: mAP + P/R at 0.25) | `src/eval_detector.py --split test`, `runs/eval/e1_test_summary.csv` |
 | External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on one image) | `src/detections.py` |
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
@@ -19,7 +19,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | QARL features (quality + local contrast), B6, QARL | ✅ first results (val) | `src/quality.py`, `src/reliability.py` |
 | Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val) | `src/stats.py`, `src/thresholds.py` |
 | E5 day / night | ✅ done (val) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
-| E7 motion blur held out | ✅ done (val) | `src/e7_motion_blur.py`, `runs/reliability/e7/` |
+| E7 motion blur held out | ✅ done (val + test) | `src/e7_motion_blur.py`, `src/e7_test.py`, `runs/reliability/e7/` |
+| Risk–coverage curves, AURC (Sec. 8.3) | ✅ done (val + test) | `src/risk_coverage.py`, `runs/reliability/aurc_*.csv` |
 | D-ECE (detection-conditioned calibration) | ✅ done (val) | `src/dece.py`, `runs/reliability/dece_val.csv` |
 | QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
 | INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
@@ -38,7 +39,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/train.py` | YOLOv8n training per seed; selection on hold-out only |
 | `src/corrupt.py` | Table 1 corruptions (5 × 3) for val/test; `--pilot` preview grids |
 | `src/pilot_eval.py` | Training-only severity pilot on the corrupted hold-out |
-| `src/eval_detector.py` | E1 (preliminary): 3 seeds × clean + 15 conditions on val |
+| `src/eval_detector.py` | E1 mAP (Ultralytics, conf 0.001): 3 seeds × clean + 15 conditions; `--split val` (preliminary) or `test` |
 | `src/raw_output_test.py` | One-off check that raw (pre-NMS) output + coordinate mapping match Ultralytics |
 | `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
 | `src/check_nms.py` | External NMS vs. Ultralytics `predict()` on a whole split |
@@ -67,6 +68,8 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/b3_train.py` | B3: YOLOv8n with head dropout, trained like the main detector |
 | `src/b3_mc.py` | B3: T-pass MC Dropout inference, per-anchor mean / std, same NMS and matching, MC features |
 | `src/b3_reliability.py` | B3: gradient boosting on MC features (val OOF + test) and comparison with B1 / B4 / QARL |
+| `src/risk_coverage.py` | Risk–coverage curves and AURC per method (ties accepted together), figure per split |
+| `src/e7_test.py` | E7 on test: models, temperature and thresholds from val without motion blur, evaluated on test motion blur |
 
 ### Deviations from the proposal and open assumptions
 - **Impulse noise levels** lowered 10× (0.05 / 0.1 / 0.2 % instead of 0.5 / 1 / 2 %) after the training-only pilot — see 2026-12-03.
@@ -986,10 +989,74 @@ Val (290 images): QARL − B3 AUROC +0.0238 [+0.0136, +0.0332], ECE −0.0319 [�
 - **Cost–benefit.** B3 needs 10 forward passes (≈ 10× detector cost on a CPU edge device) and gives lower reliability than QARL, which adds ≈ 17 ms to one pass on the Pi. This supports the proposal's motivation for a single-pass reliability layer.
 - **Limitations.** One dropout rate (0.1), one position (head, before the final convs) and T = 10 were tested, fixed before running; other choices could change B3. Comparison on different detection sets (descriptive intervals).
 
-### Next steps (updated 2026-12-17)
+## 2026-12-18 (Fri) — Proposal gaps closed: test mAP (E1), risk–coverage, E7 on test
+
+**Why.** A check of the revised proposal against the log found three items that the proposal names but that were not yet done: mAP on the test split (Sec. 8.1, E1), risk–coverage curves (Sec. 8.3) and E7 evaluated on the test split ("excluded … before testing", Sec. 9). All three use only finished models and predictions; nothing was tuned or changed from them.
+
+### E1 test mAP (`src/eval_detector.py --split test`)
+`eval_detector.py` got a `--split` option (default val, unchanged). Ultralytics `val()` at conf 0.001, imgsz 800, 3 seeds × 16 conditions, 579 test images, 2,611 persons. Mean ± sd over seeds:
+
+| Corruption | Level | mAP50 | mAP50-95 | % of clean (mAP50-95) |
+|---|---|---|---|---|
+| clean | – | 0.934 ± 0.003 | 0.522 ± 0.003 | 100 % |
+| Gaussian noise | mild / moderate / severe | 0.874 / 0.419 / 0.143 | 0.459 / 0.191 / 0.052 | 88 / 37 / 10 % |
+| Motion blur | mild / moderate / severe | 0.916 / 0.775 / 0.436 | 0.502 / 0.330 / 0.122 | 96 / 63 / 23 % |
+| Low contrast | mild / moderate / severe | 0.927 / 0.904 / 0.740 | 0.518 / 0.493 / 0.370 | 99 / 94 / 71 % |
+| Low resolution | mild / moderate / severe | 0.917 / 0.894 / 0.688 | 0.508 / 0.476 / 0.274 | 97 / 91 / 53 % |
+| Impulse noise | mild / moderate / severe | 0.860 / 0.720 / 0.344 | 0.461 / 0.368 / 0.163 | 88 / 70 / 31 % |
+
+- Same ordering as on val (Round 1 table): Gaussian noise most damaging (10 % of clean at severe), low contrast least (71 %). Clean test mAP50-95 0.522 ± 0.003 matches the hold-out (0.519) and val (0.518).
+- Seeds disagree most under moderate / severe Gaussian noise (mAP50 sd 0.081 / 0.100 vs. 0.003 clean; seed 2026 severe mAP50 0.030), as on val.
+
+### Risk–coverage (`src/risk_coverage.py`)
+Detections accepted in order of decreasing p; risk = share incorrect among the accepted ones. Tied predictions are accepted together. AURC per seed and condition, equal average over 16 conditions, mean (sd) over seeds; lower is better. Figure: `runs/reliability/risk_coverage_<split>.png` (all conditions with equal weight; clean).
+
+| Method | AURC test | risk @ 50 % coverage | risk @ 80 % | AURC val |
+|---|---|---|---|---|
+| B1 raw score | 0.1131 (0.0070) | 0.1053 | 0.1750 | 0.1240 |
+| B6 quality only | 0.2212 (0.0028) | 0.2124 | 0.2334 | 0.2467 |
+| B4 MetaDetect | 0.0985 (0.0088) | 0.0872 | 0.1605 | 0.1104 |
+| MetaDetect + global | 0.0975 (0.0088) | 0.0856 | 0.1594 | 0.1105 |
+| **QARL** | **0.0964** (0.0086) | **0.0843** | **0.1590** | **0.1101** |
+| B3 MC Dropout (own detections) | 0.1062 (0.0540) | 0.0953 | 0.1600 | 0.1217 |
+
+Risk at 100 % coverage (all detections) is 0.2546 on test for the shared detections and 0.2406 for B3's own detections.
+
+- Same ordering as AUROC: QARL lowest, then MetaDetect + global, B4, B1; B6 barely better than accepting at random. At 50 % coverage QARL's accepted set is 8.4 % incorrect vs. 10.5 % for the raw score (test).
+- Gains concentrate in degraded conditions (test AURC, B1 → QARL: severe Gaussian noise 0.218 → 0.156, severe impulse noise 0.562 → 0.488, severe motion blur 0.188 → 0.155); on clean and mild conditions all score-based curves nearly coincide (clean 0.035 for B1, B4, QARL).
+- **B3 caveat.** AURC also depends on the base error rate of the detections. B3's dropout detectors make fewer errors under impulse noise (test AURC severe 0.355 vs. 0.488 for QARL) and many more under Gaussian noise for seed 42 (0.305 vs. 0.156), hence the large seed sd (0.054). B3's AURC therefore mixes detector quality with ranking quality and is not comparable to the shared-detection methods; AUROC / ECE (2026-12-17) are the fairer B3 comparison.
+
+### E7 on the test split (`src/e7_test.py`)
+Per seed and method, tuned and fitted once on all val detections of the 13 conditions without motion blur (B2 temperature likewise), applied to test; τhigh / τlow from the E7 val out-of-fold predictions of the 13 seen conditions, minimum support 100 (B1 unreliable label disabled for seed 42: 6 detections). No motion-blur image (val or test) influences a model, hyperparameter, temperature or threshold. "main" = the final test models (motion blur seen in val).
+
+Test, motion blur only, equal average over the 3 levels, mean over seeds:
+
+| Method | Setting | AUROC | ECE | Reliable precision | Reliable coverage | Incorrect within unreliable | Share of incorrect labelled unreliable |
+|---|---|---|---|---|---|---|---|
+| B1 | e7 / main | 0.801 / 0.801 | 0.170 / 0.170 | 0.872 / 0.877 | 0.774 / 0.755 | 0.645 / 0.633 | 0.028 / 0.004 |
+| B2 | e7 / main | 0.801 / 0.801 | 0.100 / 0.102 | – | – | – | – |
+| B4 | e7 / main | 0.824 / 0.833 | 0.052 / 0.047 | 0.861 / 0.876 | 0.850 / 0.801 | 0.718 / 0.732 | 0.348 / 0.346 |
+| MetaDetect + global | e7 / main | 0.826 / 0.836 | 0.051 / 0.042 | 0.861 / 0.879 | 0.848 / 0.795 | 0.690 / 0.731 | 0.385 / 0.370 |
+| QARL | e7 / main | 0.826 / 0.836 | 0.052 / 0.041 | 0.861 / 0.879 | 0.853 / 0.794 | 0.699 / 0.709 | 0.382 / 0.393 |
+
+Paired group bootstrap (2,000 resamples of 407 original test images with motion-blur detections), 95 % CI:
+
+| Difference | AUROC | ECE (negative = better) |
+|---|---|---|
+| QARL_e7 − B4_e7 | +0.0023 [−0.0002, +0.0050] | −0.0003 [−0.0032, +0.0039] |
+| B4_e7 − B4_main | −0.0092 [−0.0126, −0.0058] | +0.0047 [+0.0010, +0.0094] |
+| QARL_e7 − QARL_main | −0.0103 [−0.0142, −0.0063] | +0.0104 [+0.0057, +0.0155] |
+
+Per level (E7, B1 / B4 / QARL): AUROC mild 0.892 / 0.897 / 0.900, moderate 0.812 / 0.838 / 0.839, severe 0.700 / 0.736 / 0.738; ECE mild 0.203 / 0.024 / 0.021, moderate 0.206 / 0.018 / 0.020, severe 0.100 / 0.113 / 0.113.
+
+- **The val E7 findings hold on test.** Ranking transfers to the unseen degradation: the learned models stay above the raw score (0.826 vs. 0.801), with the gain at moderate and severe blur. Not seeing motion blur costs ≈ 0.01 AUROC (now detectable with the larger test set; val: ≈ 0.005, interval included 0).
+- **Calibration transfers less well, and QARL loses its calibration advantage on unseen blur** (QARL_e7 − B4_e7 ECE −0.0003, interval includes 0; QARL's cost of not seeing blur +0.010 vs. +0.005 for B4), as on val. Consistent with the hypothesis that the global quality features help calibration by mapping image-quality levels to error rates seen in training.
+- **Thresholds are too permissive on unseen blur:** reliable coverage rises (≈ 0.80 → 0.85) while reliable precision drops (0.876–0.879 → 0.861); the share of incorrect detections labelled unreliable stays about the same.
+
+### Next steps (updated 2026-12-18)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). **Next:** B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). Test mAP, risk–coverage, E7 on test ✅ (2026-12-18). **Next:** B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
 7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
 T3
