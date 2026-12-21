@@ -1053,10 +1053,9 @@ Per level (E7, B1 / B4 / QARL): AUROC mild 0.892 / 0.897 / 0.900, moderate 0.812
 - **Calibration transfers less well, and QARL loses its calibration advantage on unseen blur** (QARL_e7 − B4_e7 ECE −0.0003, interval includes 0; QARL's cost of not seeing blur +0.010 vs. +0.005 for B4), as on val. Consistent with the hypothesis that the global quality features help calibration by mapping image-quality levels to error rates seen in training.
 - **Thresholds are too permissive on unseen blur:** reliable coverage rises (≈ 0.80 → 0.85) while reliable precision drops (0.876–0.879 → 0.861); the share of incorrect detections labelled unreliable stays about the same.
 
-### Next steps (updated 2026-12-18)
+### Next steps (updated 2026-12-21)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). Test mAP, risk–coverage, E7 on test ✅ (2026-12-18). **Next:** B5 (optional); INT8 on test (optional). Was: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
-6. Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7.
-7. Then: B3 MC Dropout, optional B5, INT8 + Raspberry Pi 5 (E4, E6), E8.
-T3
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). Test mAP, risk–coverage, E7 on test ✅ (2026-12-18). QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+6. ~~Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7~~ ✅
+7. ~~B3 MC Dropout, INT8 + Raspberry Pi 5 (E4, E6), E8~~ ✅. Not done (optional): B5 Deep Ensemble, INT8 on the test split.
