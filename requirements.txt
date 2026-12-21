@@ -1,20 +1,13 @@
-ultralytics>=8.3
+# Laptop environment (training, analysis). Versions used: Python 3.13.7, PyTorch 2.14.1 (CUDA 13.0), Ultralytics 8.4.178.
+ultralytics==8.4.178
 torch>=2.2
 torchvision>=0.17
 onnx>=1.15
 onnxruntime>=1.17
 numpy
 pandas
-opencv-python
-albumentations
-imagecorruptions
-pyyaml
-scikit-learn
-lightgbm
-xgboost
 scipy
-pycocotools
+scikit-learn
+opencv-python
 matplotlib
-seaborn
-tqdm
-jupyter
+pillow

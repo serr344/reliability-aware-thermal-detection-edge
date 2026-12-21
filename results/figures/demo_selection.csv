@@ -1,0 +1,8 @@
+rule,name,image,condition,det_id,title
+a,random_1,1_60_50_0_00301.jpg,clean,,Random test image with >= 3 persons
+a,random_2,1_60_30_0_00014.jpg,clean,,Random test image with >= 3 persons
+a,random_3,1_60_80_0_00701.jpg,clean,,Random test image with >= 3 persons
+b,disagree_low_contrast,1_120_40_0_02851.jpg,low_contrast/severe,,Most B4 / QARL label disagreements (7 of 10 detections)
+b,disagree_gaussian,1_130_40_0_03852.jpg,gaussian_noise/severe,,Most B4 / QARL label disagreements (5 of 9 detections)
+c,failure_confident_fp,1_60_80_0_00725.jpg,low_contrast/mild,0.0,"Failure: most confident wrong 'reliable' QARL label (p = 0.998, thick box)"
+c,failure_missed,1_100_40_0_06230.jpg,clean,,Failure: most missed persons on clean (6 of 9)

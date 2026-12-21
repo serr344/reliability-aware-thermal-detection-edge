@@ -1,0 +1,5 @@
+corruption,level,mAP50,mAP50-95,pct_of_clean
+clean,-,0.9242,0.5237,100.0
+impulse_noise,mild,0.8556,0.4624,88.3
+impulse_noise,moderate,0.7133,0.3712,70.9
+impulse_noise,severe,0.2823,0.1407,26.9

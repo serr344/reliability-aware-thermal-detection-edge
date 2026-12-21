@@ -10,6 +10,9 @@ Calibration: ECE with 15 fixed equal-width bins, per seed and condition, equal a
   paired group bootstrap intervals for ECE differences (descriptive).
 
 Input : runs/reliability/oof_<split>.csv (from reliability.py)
+Output: runs/reliability/ece_<split>.csv           ECE per seed, condition and method
+        runs/reliability/stats_auroc_<split>.csv   AUROC per seed, condition and method
+        runs/reliability/stats_diff_<split>.csv    point differences, bootstrap CIs, permutation p
 Usage : py src/stats.py
 """
 import argparse
@@ -108,13 +111,18 @@ def main():
             boot_e[p].append(r[p[0]][1] - r[p[1]][1])
         if (i + 1) % 500 == 0:
             print(f"  bootstrap {i + 1}/{a.n_boot}", flush=True)
+    diff_rows = []
     print(f"\npaired group bootstrap ({a.n_boot} resamples of {len(images)} original images), 95 % percentile CI")
     for p, v in boot.items():
         lo, hi = np.percentile(v, [2.5, 97.5])
         print(f"  AUROC {p[0]:>11} - {p[1]:<4}: {point[p[0]][0] - point[p[1]][0]:+.4f}  [{lo:+.4f}, {hi:+.4f}]")
+        diff_rows.append({"metric": "auroc", "a": p[0], "b": p[1], "diff": point[p[0]][0] - point[p[1]][0],
+                          "ci_lo": lo, "ci_hi": hi, "p_perm": np.nan})
     for p, v in boot_e.items():
         lo, hi = np.percentile(v, [2.5, 97.5])
         print(f"  ECE   {p[0]:>11} - {p[1]:<4}: {point[p[0]][1] - point[p[1]][1]:+.4f}  [{lo:+.4f}, {hi:+.4f}]  (negative = better)")
+        diff_rows.append({"metric": "ece", "a": p[0], "b": p[1], "diff": point[p[0]][1] - point[p[1]][1],
+                          "ci_lo": lo, "ci_hi": hi, "p_perm": np.nan})
 
     # paired group permutation test for the primary effect
     if "qarl" in methods and "b4" in methods:
@@ -138,6 +146,21 @@ def main():
         pval = (count + 1) / (a.n_perm + 1)
         print(f"\nprimary effect QARL - B4: {obs:+.4f}, two-sided paired group permutation p = {pval:.4f} "
               f"({a.n_perm} exchanges)")
+        for r in diff_rows:
+            if (r["metric"], r["a"], r["b"]) == ("auroc", "qarl", "b4"):
+                r["p_perm"] = pval
+    d = pd.DataFrame(diff_rows)
+    d.insert(0, "n_images", len(images)); d.insert(0, "n_perm", a.n_perm); d.insert(0, "n_boot", a.n_boot)
+    d.insert(0, "split", a.split)
+    d.to_csv(OUT / f"stats_diff_{a.split}.csv", index=False)
+
+    # per seed and condition AUROC (unweighted, same function as the point estimate)
+    rows = []
+    for (s, c, ix) in groups:
+        for m in methods:
+            rows.append({"seed": s, "condition": c, "method": m, "auroc": auc(df[m].to_numpy()[ix], y[ix], np.ones(len(ix))),
+                         "n": len(ix), "n_incorrect": int((~y[ix]).sum())})
+    pd.DataFrame(rows).to_csv(OUT / f"stats_auroc_{a.split}.csv", index=False)
 
     # calibration
     rows = []
@@ -154,7 +177,8 @@ def main():
     per_seed = e.groupby(["seed", "method"])["ece"].mean().unstack()[methods]
     print("\nECE, equal average over 16 conditions: " +
           ", ".join(f"{m} {per_seed[m].mean():.3f} ± {per_seed[m].std():.3f}" for m in methods))
-    print(f"-> {OUT / f'ece_{a.split}.csv'}")
+    print(f"-> {OUT / f'ece_{a.split}.csv'}\n-> {OUT / f'stats_auroc_{a.split}.csv'}\n"
+          f"-> {OUT / f'stats_diff_{a.split}.csv'}")
 
 
 if __name__ == "__main__":

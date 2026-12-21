@@ -1,0 +1,208 @@
+{
+ "stages_ms": {
+  "read": {
+   "mean": 3.759770253745316,
+   "median": 3.8296969999578323,
+   "p95": 4.06441640001276
+  },
+  "pre": {
+   "mean": 6.480037186875762,
+   "median": 6.441451000000598,
+   "p95": 7.340023599999768
+  },
+  "infer": {
+   "mean": 225.43377750937535,
+   "median": 224.30362249997415,
+   "p95": 231.58638414997768
+  },
+  "post": {
+   "mean": 0.5597584043748327,
+   "median": 0.5487585000878425,
+   "p95": 0.6088512499729859
+  },
+  "nms": {
+   "mean": 0.27262529437528826,
+   "median": 0.16490500001964392,
+   "p95": 0.8088822999638976
+  },
+  "meta": {
+   "mean": 0.42359911937552397,
+   "median": 0.2303504999758843,
+   "p95": 1.4458094999156401
+  },
+  "quality": {
+   "mean": 9.845091605624532,
+   "median": 9.791647999918496,
+   "p95": 11.133245349947174
+  },
+  "clf_b4": {
+   "mean": 10.096327801876441,
+   "median": 4.761996500008081,
+   "p95": 39.55067529998927
+  },
+  "clf_qarl": {
+   "mean": 7.1830019118740305,
+   "median": 4.590552000081516,
+   "p95": 32.72124970000618
+  }
+ },
+ "pipelines_ms": {
+  "detector": {
+   "mean": 236.50596864874657,
+   "median": 235.53505950002318,
+   "p95": 242.76640915003327
+  },
+  "b4": {
+   "mean": 247.02589556999854,
+   "median": 240.58325999993713,
+   "p95": 280.8257371500247
+  },
+  "qarl": {
+   "mean": 253.95766128562067,
+   "median": 250.7489750000218,
+   "p95": 278.68724725009884
+  }
+ },
+ "mean_detections": 4.214375,
+ "peak_rss_mb": {
+  "start": 158.25,
+  "after_loading": 205.578125,
+  "end": 270.265625
+ },
+ "model_size_mb": {
+  "detector_onnx": 12.221500396728516,
+  "clf_b4": 0.2922048568725586,
+  "clf_qarl": 0.2970552444458008
+ },
+ "clf_fit_s": {
+  "b4": 0.947505815999989,
+  "qarl": 0.9358917530000781
+ },
+ "clf_params": {
+  "b4": {
+   "max_depth": 2,
+   "learning_rate": 0.02,
+   "min_samples_leaf": 50
+  },
+  "qarl": {
+   "max_depth": 2,
+   "learning_rate": 0.05,
+   "min_samples_leaf": 50
+  }
+ },
+ "system": {
+  "platform": "Linux-6.12.75+rpt-rpi-2712-aarch64-with-glibc2.41",
+  "machine": "aarch64",
+  "python": "3.13.5",
+  "onnxruntime": "1.32.0",
+  "sklearn": "1.10.0",
+  "opencv": "5.1.0",
+  "numpy": "2.5.5",
+  "threads": 4,
+  "images_per_condition": 100,
+  "warmup": 10,
+  "state_before": {
+   "temp_c": 54.0,
+   "freq_mhz": 2400.0,
+   "throttled": "throttled=0x0"
+  },
+  "states": [
+   {
+    "condition": "clean",
+    "temp_c": 58.95,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "gaussian_noise/mild",
+    "temp_c": 61.15,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "gaussian_noise/moderate",
+    "temp_c": 61.7,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "gaussian_noise/severe",
+    "temp_c": 63.35,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "motion_blur/mild",
+    "temp_c": 64.45,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "motion_blur/moderate",
+    "temp_c": 65.0,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "motion_blur/severe",
+    "temp_c": 66.65,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_contrast/mild",
+    "temp_c": 67.2,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_contrast/moderate",
+    "temp_c": 67.75,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_contrast/severe",
+    "temp_c": 68.3,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_resolution/mild",
+    "temp_c": 67.2,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_resolution/moderate",
+    "temp_c": 68.3,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "low_resolution/severe",
+    "temp_c": 67.2,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "impulse_noise/mild",
+    "temp_c": 68.3,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "impulse_noise/moderate",
+    "temp_c": 67.75,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   },
+   {
+    "condition": "impulse_noise/severe",
+    "temp_c": 67.75,
+    "freq_mhz": 2400.0,
+    "throttled": "throttled=0x0"
+   }
+  ]
+ }
+}

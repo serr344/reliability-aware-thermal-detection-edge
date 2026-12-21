@@ -1,0 +1,71 @@
+{
+ "b2_s42": {
+  "T": 0.4605412856970758
+ },
+ "b4_s42": {
+  "max_depth": 2,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 50
+ },
+ "b6_s42": {
+  "max_depth": 4,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 20
+ },
+ "meta_global_s42": {
+  "max_depth": 3,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 50
+ },
+ "qarl_s42": {
+  "max_depth": 2,
+  "learning_rate": 0.05,
+  "min_samples_leaf": 50
+ },
+ "b2_s123": {
+  "T": 0.4229991700544893
+ },
+ "b4_s123": {
+  "max_depth": 2,
+  "learning_rate": 0.1,
+  "min_samples_leaf": 20
+ },
+ "b6_s123": {
+  "max_depth": 2,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 50
+ },
+ "meta_global_s123": {
+  "max_depth": 4,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 20
+ },
+ "qarl_s123": {
+  "max_depth": 4,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 20
+ },
+ "b2_s2026": {
+  "T": 0.45064683994448695
+ },
+ "b4_s2026": {
+  "max_depth": 3,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 50
+ },
+ "b6_s2026": {
+  "max_depth": 4,
+  "learning_rate": 0.05,
+  "min_samples_leaf": 20
+ },
+ "meta_global_s2026": {
+  "max_depth": 3,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 20
+ },
+ "qarl_s2026": {
+  "max_depth": 4,
+  "learning_rate": 0.02,
+  "min_samples_leaf": 20
+ }
+}
