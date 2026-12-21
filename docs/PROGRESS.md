@@ -12,17 +12,17 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | Detector: YOLOv8n fine-tuned, 3 seeds (Sec. 6.1, 9) | ✅ done | hold-out mAP50-95 0.519 ± 0.001 |
 | Synthetic degradations, 5 × 3, training-only pilot (Sec. 6.2, Table 1) | ✅ done, settings frozen | `src/corrupt.py`, pilot tables |
 | E1 clean vs. degraded detection | ✅ done (val preliminary; test final: mAP + P/R at 0.25) | `src/eval_detector.py --split test`, `runs/eval/e1_test_summary.csv` |
-| External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on one image) | `src/detections.py` |
+| External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on the whole val split) | `src/detections.py` |
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
-| Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val) | `src/reliability.py`, `runs/reliability/` |
-| QARL features (quality + local contrast), B6, QARL | ✅ first results (val) | `src/quality.py`, `src/reliability.py` |
-| Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val) | `src/stats.py`, `src/thresholds.py` |
-| E5 day / night | ✅ done (val) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
+| Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val + test) | `src/reliability.py`, `runs/reliability/` |
+| QARL features (quality + local contrast), B6, QARL | ✅ done (val + test) | `src/quality.py`, `src/reliability.py` |
+| Statistics (bootstrap / permutation), thresholds, calibration, B2 | ✅ done (val + test) | `src/stats.py`, `src/thresholds.py` |
+| E5 day / night | ✅ done (val + test) | `src/daynight.py`, `runs/reliability/daynight_val.csv` |
 | E7 motion blur held out | ✅ done (val + test) | `src/e7_motion_blur.py`, `src/e7_test.py`, `runs/reliability/e7/` |
 | Risk–coverage curves, AURC (Sec. 8.3) | ✅ done (val + test) | `src/risk_coverage.py`, `runs/reliability/aurc_*.csv` |
-| D-ECE (detection-conditioned calibration) | ✅ done (val) | `src/dece.py`, `runs/reliability/dece_val.csv` |
-| QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ⏳ | — |
+| D-ECE (detection-conditioned calibration) | ✅ done (val + test) | `src/dece.py`, `runs/reliability/dece_val.csv` |
+| QARL features, gradient boosting, thresholds, baselines B1–B6 (Sec. 4, 6.3–6.5) | ✅ done (B1–B4, B6; B5 optional, not run) | rows above |
 | INT8 export + Raspberry Pi 5: smoke test (NMS-free ONNX, FP32 / INT8 run on the Pi) | ✅ done | `src/export_edge.py`, `src/edge_infer.py`, `src/pi_smoke.py` |
 | E4: INT8 detections on the Pi (val, 16 conditions × 3 seeds) | ✅ done | `src/pi_detect.py`, `runs/int8/pi_out/` |
 | E4: INT8 labelling, features, reliability, comparison with FP32 | ✅ done (val) | `src/label_edge.py`, `--precision int8`, `src/e4_compare.py`, `runs/int8/` |
