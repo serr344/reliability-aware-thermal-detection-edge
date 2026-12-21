@@ -69,7 +69,7 @@ results/             small result files copied from runs/ (summary tables, figur
 requirements.txt     laptop environment
 ```
 
-`data/`, `runs/` and `weights/` are not in the repository because of their size (runs/ is about 2.5 GB, mostly per-detection tables). They are recreated by the scripts below. `py src/collect_results.py` copies the small summary tables and figures from `runs/` to `results/`, which is committed. The trained detector weights will be attached to a GitHub release.
+`data/`, `runs/` and `weights/` are not in the repository because of their size (runs/ is about 2.5 GB, mostly per-detection tables). They are recreated by the scripts below. `py src/collect_results.py` copies the small summary tables and figures from `runs/` to `results/`, which is committed. The trained detector weights (three main YOLOv8n seeds and three MC Dropout detectors) are in the [v1.0 release](https://github.com/serr344/reliability-aware-thermal-detection-edge/releases/tag/v1.0).
 
 ## Setup
 
