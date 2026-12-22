@@ -144,6 +144,7 @@ py src/b3_reliability.py
 
 ```
 py src/export_edge.py --seeds 42 123 2026    # laptop: NMS-free ONNX, static INT8, Pi bundle
+py src/check_nms_int8.py                     # laptop: our NMS vs. Ultralytics NMS on INT8 outputs
 py src/pack_val_images.py                    # laptop: val images for the Pi
 python3 pi_detect.py                         # Pi, inside pi_bundle/: INT8 detections (E4)
 py src/label_edge.py                         # laptop: label the Pi detections, then the chain with --run int8
@@ -172,7 +173,7 @@ For E8, run the reliability chain (`features`, `quality`, `reliability`, `stats`
 | `train.py` | YOLOv8n training per seed; selection on the hold-out only |
 | `corrupt.py`, `pilot_eval.py` | 5 corruptions × 3 levels; training-only pilot |
 | `eval_detector.py` | E1 mAP per condition |
-| `detections.py`, `check_nms.py` | raw candidates + greedy NMS that keeps candidate groups; check against Ultralytics |
+| `detections.py`, `check_nms.py`, `check_nms_int8.py` | raw candidates + greedy NMS that keeps candidate groups; check against Ultralytics (FP32, INT8) |
 | `match.py` | one-to-one matching (IoU 0.5, DontCare rule), detection tables |
 | `features.py`, `quality.py` | MetaDetect features; QARL quality and local-contrast features |
 | `reliability.py`, `stats.py`, `thresholds.py`, `dece.py` | grouped nested-CV fitting, statistics, labels, calibration |

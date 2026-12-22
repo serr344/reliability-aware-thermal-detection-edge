@@ -1,0 +1,9 @@
+condition,seed,scores,images,same_count,ours,ultra,paired,paired_iou50,max_dscore,max_dbox,unpaired,unpaired_tie
+clean,42,as is,290,287,1324,1323,1278,1322,0.0,1.56890869140625,91,85
+clean,42,ties broken,290,290,1324,1324,1324,1324,0.0,0.0,0,0
+gaussian_noise/severe,42,as is,290,290,205,205,205,205,0.0,0.0,0,0
+gaussian_noise/severe,42,ties broken,290,290,205,205,205,205,0.0,0.0,0,0
+motion_blur/moderate,42,as is,290,285,993,994,960,991,0.0,2.0840301513671875,67,65
+motion_blur/moderate,42,ties broken,290,290,993,993,993,993,0.0,0.0,0,0
+impulse_noise/severe,42,as is,290,276,4423,4427,4304,4418,0.0,1.177734375,242,230
+impulse_noise/severe,42,ties broken,290,290,4423,4423,4423,4423,0.0,0.0,0,0

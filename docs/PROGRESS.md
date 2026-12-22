@@ -4,7 +4,7 @@ Running log of what was done, why, and the results. Used as the source for weekl
 Repository: https://github.com/serr344/reliability-aware-thermal-detection-edge
 Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N").
 
-## Status at a glance (as of 2026-12-18)
+## Status at a glance (as of 2026-12-22)
 
 | Proposal step | Status | Evidence |
 |---|---|---|
@@ -12,7 +12,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | Detector: YOLOv8n fine-tuned, 3 seeds (Sec. 6.1, 9) | ✅ done | hold-out mAP50-95 0.519 ± 0.001 |
 | Synthetic degradations, 5 × 3, training-only pilot (Sec. 6.2, Table 1) | ✅ done, settings frozen | `src/corrupt.py`, pilot tables |
 | E1 clean vs. degraded detection | ✅ done (val preliminary; test final: mAP + P/R at 0.25) | `src/eval_detector.py --split test`, `runs/eval/e1_test_summary.csv` |
-| External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on the whole val split) | `src/detections.py` |
+| External NMS with suppressed candidates (Sec. 6.3) | ✅ done (verified vs. Ultralytics on the whole val split, FP32 and INT8) | `src/detections.py`, `src/check_nms.py`, `src/check_nms_int8.py` |
 | Matching + shared detection table, val, 16 conditions × 3 seeds (Sec. 6.3–6.4) | ✅ done | `src/match.py`, `runs/tables/` |
 | MetaDetect features (B4) (Sec. 6.3) | ✅ done | `src/features.py`, `runs/features/meta_val.csv` |
 | Reliability fitting (grouped CV), B1 vs. B4 | ✅ done (val + test) | `src/reliability.py`, `runs/reliability/` |
@@ -43,6 +43,7 @@ Proposal reference: *Research_Proposal_Revised.pdf* (sections cited as "Sec. N")
 | `src/raw_output_test.py` | One-off check that raw (pre-NMS) output + coordinate mapping match Ultralytics |
 | `src/detections.py` | Raw candidates + external greedy NMS that records each kept box's suppressed candidates |
 | `src/check_nms.py` | External NMS vs. Ultralytics `predict()` on a whole split |
+| `src/check_nms_int8.py` | Our NMS vs. Ultralytics NMS on the same INT8 raw outputs |
 | `src/features.py` | MetaDetect features (46 per detection) from the candidate groups |
 | `src/reliability.py` | Grouped nested-CV gradient boosting; out-of-fold reliability scores and per-condition AUROC |
 | `src/quality.py` | Global quality (blur, noise, contrast) and local ring-contrast features |
@@ -1057,9 +1058,27 @@ Per level (E7, B1 / B4 / QARL): AUROC mild 0.892 / 0.897 / 0.900, moderate 0.812
 - **Calibration transfers less well, and QARL loses its calibration advantage on unseen blur** (QARL_e7 − B4_e7 ECE −0.0003, interval includes 0; QARL's cost of not seeing blur +0.010 vs. +0.005 for B4), as on val. Consistent with the hypothesis that the global quality features help calibration by mapping image-quality levels to error rates seen in training.
 - **Thresholds are too permissive on unseen blur:** reliable coverage rises (≈ 0.80 → 0.85) while reliable precision drops (0.876–0.879 → 0.861); the share of incorrect detections labelled unreliable stays about the same.
 
-### Next steps (updated 2026-12-21)
+## 2026-12-22 (Tue) — External NMS vs. Ultralytics on INT8 outputs (`src/check_nms_int8.py`)
+
+**Why.** Round 1 feedback item 7 asked to repeat the NMS check for the INT8 model. The INT8 ONNX model (seed 42) runs once per val image; the same raw output goes through our greedy NMS (`edge_infer.py`, the Pi code) and through Ultralytics' `non_max_suppression` (conf 0.25, IoU 0.70). Kept boxes are paired by IoU ≥ 0.9, as in the FP32 check. "Ties broken" = equal scores are first made distinct by a shift of 1e-6 per rank, identically for both NMS.
+
+| Condition | Scores | Same box count (of 290) | Ours | Ultralytics | Paired IoU ≥ 0.9 | Paired IoU ≥ 0.5 | Unpaired boxes (with equal-score partner) |
+|---|---|---|---|---|---|---|---|
+| clean | as is | 287 | 1324 | 1323 | 1278 | 1322 | 91 (85) |
+| gaussian_noise/severe | as is | 290 | 205 | 205 | 205 | 205 | 0 |
+| motion_blur/moderate | as is | 285 | 993 | 994 | 960 | 991 | 67 (65) |
+| impulse_noise/severe | as is | 276 | 4423 | 4427 | 4304 | 4418 | 242 (230) |
+| all four | as is | 1138 of 1160 | 6945 | 6949 | 6747 (97.2 %) | 6936 (99.9 %) | 400 (380) |
+| all four | ties broken | 1160 of 1160 | 6945 | 6945 | 6945 (100 %) | 6945 | 0 |
+
+- INT8 scores take few distinct values, so overlapping candidates often have exactly the same score; which one is kept then depends only on the sort order. With ties broken the same way, all boxes are identical (coordinate and score difference 0), so the NMS logic is the same.
+- The 20 unpaired boxes without an equal-score partner also disappear when ties are broken, i.e. they are follow-on effects of ties.
+- Run on the laptop (x86). The INT8 model gives slightly different raw outputs on ARM, so this validates the NMS step, not the E4 boxes themselves.
+- Output: `results/int8/nms_check/`.
+
+### Next steps (updated 2026-12-22)
 1. ~~Raw-output test~~ ✅  2. ~~External NMS with candidate groups~~ ✅  3. ~~Matching + detection table~~ ✅  4. ~~MetaDetect features~~ ✅
 4b. ~~Grouped-CV gradient boosting, B1 vs. B4~~ ✅
-5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). Test mAP, risk–coverage, E7 on test ✅ (2026-12-18). QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
+5. ~~QARL features~~ ✅ (first results 2026-12-08). Statistics, thresholds, ECE, B2 ✅ (2026-12-08); E5 day/night ✅ (2026-12-09); E7 motion blur held out ✅ (2026-12-10). D-ECE ✅ (2026-12-10). Pi smoke test ✅ (2026-12-12). INT8 detections on the Pi ✅ (2026-12-12). E4 INT8 reliability chain + FP32 comparison ✅ (2026-12-12). E6 edge efficiency ✅ (2026-12-14). E8 95 % target and matching IoU 0.3 ✅ (2026-12-14). E8 confidence 0.01 ✅ (2026-12-15). Test protocol frozen (2026-12-17). Test-set final run (FP32) ✅ (2026-12-17). B3 MC Dropout ✅ (2026-12-17). Test mAP, risk–coverage, E7 on test ✅ (2026-12-18). NMS check on INT8 ✅ (2026-12-22). QARL features: Laplacian blur, noise residual, global contrast, local ring contrast (1.5× box minus interior) → B6 (quality only) and QARL.
 6. ~~Grouped 5-fold CV gradient boosting with inner tuning; thresholds τhigh / τlow; B1/B2 baselines; E2, E3, E5, E7~~ ✅
 7. ~~B3 MC Dropout, INT8 + Raspberry Pi 5 (E4, E6), E8~~ ✅. Not done (optional): B5 Deep Ensemble, INT8 on the test split.
