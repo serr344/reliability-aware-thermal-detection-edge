@@ -896,9 +896,11 @@ Run once on the official test split under the protocol above (committed as c936d
 
 | | B1 | B2 | B4 | B6 | MetaDetect + global | QARL |
 |---|---|---|---|---|---|---|
-| AUROC | 0.835 | 0.835 | 0.875 | 0.584 | 0.878 | **0.880** |
+| AUROC | 0.835 | 0.835 | 0.874 | 0.584 | 0.878 | **0.880** |
 | ECE (15 bins) | 0.205 | 0.121 | 0.048 | 0.047 | 0.036 | **0.034** |
 | D-ECE (135 bins) | 0.226 | 0.149 | 0.076 | 0.111 | 0.066 | **0.064** |
+
+*Correction (2026-12-22): B4 AUROC is 0.874 (0.87448), not 0.875; it had been rounded twice. The differences below were computed from unrounded values and do not change.*
 
 Paired group bootstrap (2,000 resamples of 573 original images), 95 % percentile CI:
 
@@ -966,10 +968,12 @@ Same level as the main detectors (mAP50-95 0.519 ± 0.001). Detection at conf 0.
 
 | | B1 | B4 | QARL | B3 raw (MC mean) | **B3** |
 |---|---|---|---|---|---|
-| AUROC val | 0.829 | 0.861 | 0.863 | 0.834 | 0.839 |
+| AUROC val | 0.829 | 0.861 | 0.863 | 0.833 | 0.839 |
 | ECE val | 0.200 | 0.049 | 0.039 | 0.228 | 0.071 |
-| AUROC test | 0.835 | 0.875 | **0.880** | 0.828 | 0.843 |
+| AUROC test | 0.835 | 0.874 | **0.880** | 0.828 | 0.843 |
 | ECE test | 0.205 | 0.048 | **0.034** | 0.233 | 0.065 |
+
+*Correction (2026-12-22): two values that had been rounded twice: B4 AUROC test 0.875 → 0.874, B3 raw AUROC val 0.834 → 0.833.*
 
 | Difference (test; group bootstrap over 578 images) | AUROC | ECE |
 |---|---|---|

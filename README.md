@@ -48,7 +48,7 @@ Test split, 579 images × (clean + 5 corruptions × 3 severities), 3 detector se
 | B1 raw score | 1 | 0.835 | 0.205 | 0.891 / 0.659 | 0.5 % |
 | B2 temperature scaling | 1 | 0.835 | 0.121 | – | – |
 | B3 MC Dropout (T = 10, own detector) | 10 | 0.843 | 0.065 | – | – |
-| B4 MetaDetect | 1 | 0.875 | 0.048 | 0.906 / 0.707 | 49.6 % |
+| B4 MetaDetect | 1 | 0.874 | 0.048 | 0.906 / 0.707 | 49.6 % |
 | B6 image quality only | 1 | 0.584 | 0.047 | disabled | 5.4 % |
 | **QARL** | 1 | **0.880** | **0.034** | **0.909 / 0.725** | **52.8 %** |
 
