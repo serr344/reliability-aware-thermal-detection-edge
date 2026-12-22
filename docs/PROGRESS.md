@@ -450,7 +450,7 @@ ECE differences, paired group bootstrap (2,000), equal average over 16 condition
 | B2 − B1 | −0.0787 | [−0.0846, −0.0703] |
 
 ECE (mean over seeds): B1 0.200, **B2 0.121**, B4 0.049, B6 0.059, MetaDetect + global 0.039, QARL 0.039.
-- Temperature scaling halves the raw-score ECE but one global T cannot follow the conditions: under severe Gaussian noise and severe low contrast B2 is *worse* than or as bad as B1 (0.262 vs. 0.206; 0.260 vs. 0.319). The learned models adapt per detection.
+- Temperature scaling halves the raw-score ECE but one global T cannot follow the conditions: under severe Gaussian noise and severe low contrast B2 is *worse* than or as bad as B1 (0.262 vs. 0.206; 0.260 vs. 0.319). *Correction (2026-12-22): under severe low contrast B2 is better than B1 (0.260 vs. 0.319), only still poorly calibrated.* The learned models adapt per detection.
 - **QARL is better calibrated than B4, with an interval excluding 0** (−0.010; ≈ 21 % lower ECE), driven by the global quality features (MetaDetect + global gives the same gain). This is the main positive result for the quality features on val (descriptive; the pre-registered primary test is AUROC).
 
 **Three-level labels** (`src/thresholds.py`): τhigh = lowest threshold whose reliable group is ≥ 90 % correct, τlow = highest threshold whose unreliable group is ≥ 80 % incorrect, both chosen per seed and outer fold on the out-of-fold predictions of the other four folds (condition-balanced) and applied to the held-out fold. Equal average over 16 conditions, mean (sd) over seeds:
@@ -991,7 +991,7 @@ Val (290 images): QARL − B3 AUROC +0.0238 [+0.0136, +0.0332], ECE −0.0319 [�
 
 ## 2026-12-18 (Fri) — Proposal gaps closed: test mAP (E1), risk–coverage, E7 on test
 
-**Why.** A check of the revised proposal against the log found three items that the proposal names but that were not yet done: mAP on the test split (Sec. 8.1, E1), risk–coverage curves (Sec. 8.3) and E7 evaluated on the test split ("excluded … before testing", Sec. 9). All three use only finished models and predictions; nothing was tuned or changed from them.
+**Why.** A check of the revised proposal against the log found three items that the proposal names but that were not yet done: mAP on the test split (Sec. 8.1, E1), risk–coverage curves (Sec. 8.3) and E7 evaluated on the test split ("excluded … before testing", Sec. 9). All three use only finished models and predictions; nothing was tuned or changed from them. *Correction (2026-12-22): E7 on test needed newly fitted E7 models (fitted on val without motion blur), and the frozen protocol of 2026-12-17 had listed E7 as validation-only, so its test evaluation is a deviation from the protocol. The main models, thresholds and results were not changed.*
 
 ### E1 test mAP (`src/eval_detector.py --split test`)
 `eval_detector.py` got a `--split` option (default val, unchanged). Ultralytics `val()` at conf 0.001, imgsz 800, 3 seeds × 16 conditions, 579 test images, 2,611 persons. Mean ± sd over seeds:

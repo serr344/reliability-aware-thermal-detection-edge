@@ -27,7 +27,7 @@ Capstone project, Servet Kara (2211051008). The dated log with every run, decisi
 | B6 | Image quality only | 3 global quality features (same value for all boxes of an image) |
 | QARL | MetaDetect + quality + local contrast | 51 features |
 
-**Data and degradations.** HIT-UAV Person class, official splits. A 10 % training hold-out is used only for detector selection, *val* (290 images) only for fitting the reliability layer and thresholds, and *test* (579 images) only once for the final results. Val and test images get five synthetic degradations at three levels:
+**Data and degradations.** HIT-UAV Person class, official splits. A 10 % training hold-out is used only for detector selection, *val* (290 images) only for fitting the reliability layer and thresholds, and *test* (579 images) only for the final evaluation. Val and test images get five synthetic degradations at three levels:
 
 | Degradation | Mild / moderate / severe |
 |---|---|
@@ -41,7 +41,7 @@ Capstone project, Servet Kara (2211051008). The dated log with every run, decisi
 
 ## Main results (test split, final)
 
-Test split, 579 images × (clean + 5 corruptions × 3 severities), 3 detector seeds, 125,392 scored detections. Metrics are averaged with equal weight over the 16 conditions, then over seeds. The test split was evaluated once, under a protocol committed before the first test detection (commit `c936d7a`).
+Test split, 579 images × (clean + 5 corruptions × 3 severities), 3 detector seeds, 125,392 scored detections. Metrics are averaged with equal weight over the 16 conditions, then over seeds. The main test run was done once, under a protocol committed before the first test detection (commit `c936d7a`). MC Dropout (B3), test mAP, risk–coverage and E7 on test were added afterwards without changing the main models or thresholds; the protocol had planned E7 on validation only.
 
 | Method | Passes | AUROC ↑ | ECE ↓ | Reliable precision / coverage (90 % target) | Incorrect detections labelled unreliable |
 |---|---|---|---|---|---|

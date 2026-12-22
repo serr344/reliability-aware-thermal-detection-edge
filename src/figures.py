@@ -9,7 +9,8 @@ Figures (runs/figures/):
   demo_*.png                 demo panels (seed 42, test, labels at the 90 % target):
                              plain YOLO | B4 labels | QARL labels
 
-Demo images are chosen by a rule fixed in advance (no hand picking):
+Demo images are chosen by a rule, not by eye (the severe Gaussian noise case in (b) was added after the
+first panels had been seen):
   (a) 3 random clean test images with >= 3 persons (numpy rng seed 0)
   (b) severe low contrast and severe Gaussian noise: the image with the most B4 / QARL label disagreements
   (c) failure cases: the QARL "reliable" detection with the highest p that is incorrect (any condition),
